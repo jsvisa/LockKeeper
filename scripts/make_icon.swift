@@ -5,8 +5,10 @@
 //   menubar-icon.png       menu bar template glyph, outline style (36px = 18pt @2x)
 //   menubar-icon-fill.png  menu bar template glyph, filled style (36px = 18pt @2x)
 //
-// The menu bar glyphs share the app icon's design language (cup + handle +
-// saucer + padlock) so the status item and the app icon read as one brand.
+// The design is a display/monitor with a padlock on its screen — "lock
+// screen", not "password". The menu bar glyphs share the app icon's design
+// language; the fill variant (keep-awake on) fills the screen and knocks the
+// padlock out as a silhouette.
 // Pass --preview to also write 512px previews next to the outputs.
 
 import AppKit
@@ -22,61 +24,51 @@ func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
             alpha: alpha)
 }
 
-// --- palette (shared by the app icon and the glyphs) ---
+// --- palette ---
 let navyTop = color(0x3946B0)
 let navyBottom = color(0x10163F)
 let white = color(0xF7F9FF)
-let steam = color(0xF7F9FF, 0.55)
 let gold = color(0xFFC53D)
 let goldDark = color(0xE8AC1F)
 let keyhole = color(0x142060)
 
 // App icon geometry, in a 1024x1024 design space, y-up.
 enum Design {
-    static let cupRect = NSRect(x: 352, y: 350, width: 320, height: 310)
-    static let cupRadius: CGFloat = 38
-    static let cupStroke: CGFloat = 26
-    static let handleCenter = NSPoint(x: 700, y: 522)
-    static let handleRadius: CGFloat = 58
-    static let handleStroke: CGFloat = 26
-    static let saucerRect = NSRect(x: 296, y: 306, width: 432, height: 44)
-    static let saucerRadius: CGFloat = 22
-    static let steamX: [CGFloat] = [468, 556]
-    static let steamStroke: CGFloat = 18
-    static let steamBase: CGFloat = 690
-    static let steamTip: CGFloat = 762
-    static let lockBodyRect = NSRect(x: 446, y: 458, width: 132, height: 102)
-    static let lockRadius: CGFloat = 22
-    static let shackleCenter = NSPoint(x: 512, y: 560)
-    static let shackleRadius: CGFloat = 42
-    static let shackleStroke: CGFloat = 20
-    static let keyholeCenter = NSPoint(x: 512, y: 522)
+    static let screenRect = NSRect(x: 232, y: 386, width: 560, height: 352)
+    static let screenRadius: CGFloat = 60
+    static let neckRect = NSRect(x: 462, y: 318, width: 100, height: 68)
+    static let baseRect = NSRect(x: 380, y: 286, width: 264, height: 32)
+    static let baseRadius: CGFloat = 16
+    static let lockBodyRect = NSRect(x: 452, y: 486, width: 120, height: 110)
+    static let lockRadius: CGFloat = 24
+    static let shackleCenter = NSPoint(x: 512, y: 596)
+    static let shackleRadius: CGFloat = 40
+    static let shackleStroke: CGFloat = 24
+    static let keyholeCenter = NSPoint(x: 512, y: 556)
     static let keyholeRadius: CGFloat = 17
-    static let keyholeStem = NSRect(x: 505, y: 478, width: 14, height: 30)
+    static let keyholeStem = NSRect(x: 505, y: 510, width: 14, height: 30)
 }
 
-// Menu bar glyph geometry. Separate layout from the app icon: strokes are
-// proportionally thicker so the design stays readable at 18 pt.
-// All shapes are drawn as even-odd filled paths (no compositing tricks).
+// Menu bar glyph geometry. Proportionally thicker strokes so the design
+// stays readable at 18 pt. All shapes are even-odd filled paths (no
+// compositing tricks).
 enum Glyph {
-    static let cupRect = NSRect(x: 310, y: 330, width: 330, height: 330)
-    static let cupRadius: CGFloat = 70
-    static let cupStroke: CGFloat = 64
-    static let handleCenter = NSPoint(x: 672, y: 505)
-    static let handleRadius: CGFloat = 48
-    static let handleStroke: CGFloat = 44
-    static let saucerRect = NSRect(x: 245, y: 270, width: 460, height: 44)
-    static let saucerRadius: CGFloat = 22
-    static let lockBodyRect = NSRect(x: 415, y: 470, width: 120, height: 84)
-    static let lockRadius: CGFloat = 20
-    static let shackleCenter = NSPoint(x: 475, y: 554)
-    static let shackleRadius: CGFloat = 36
-    static let shackleStroke: CGFloat = 38
-    static let keyholeCenter = NSPoint(x: 475, y: 520)
-    static let keyholeRadius: CGFloat = 18
-    static let keyholeStem = NSRect(x: 467, y: 482, width: 16, height: 26)
+    static let screenRect = NSRect(x: 250, y: 380, width: 524, height: 320)
+    static let screenRadius: CGFloat = 60
+    static let screenStroke: CGFloat = 56
+    static let neckRect = NSRect(x: 462, y: 322, width: 100, height: 58)
+    static let baseRect = NSRect(x: 380, y: 290, width: 264, height: 32)
+    static let baseRadius: CGFloat = 16
+    static let lockBodyRect = NSRect(x: 466, y: 506, width: 92, height: 68)
+    static let lockRadius: CGFloat = 18
+    static let shackleCenter = NSPoint(x: 512, y: 574)
+    static let shackleRadius: CGFloat = 24
+    static let shackleStroke: CGFloat = 22
+    static let keyholeCenter = NSPoint(x: 512, y: 548)
+    static let keyholeRadius: CGFloat = 12
+    static let keyholeStem = NSRect(x: 504, y: 516, width: 16, height: 22)
     // Bounding box of the content above; the glyph is fitted and centered.
-    static let contentBounds = NSRect(x: 245, y: 270, width: 497, height: 390)
+    static let contentBounds = NSRect(x: 250, y: 290, width: 524, height: 410)
 }
 
 // MARK: - app icon
@@ -92,41 +84,15 @@ func renderAppIcon() -> NSImage {
     bg.addClip()
     NSGradient(starting: navyTop, ending: navyBottom)!.draw(in: bg, angle: -90)
 
-    // Handle (drawn first so the cup body overlaps its left half).
-    let handle = NSBezierPath()
-    handle.appendOval(in: NSRect(x: Design.handleCenter.x - Design.handleRadius,
-                                 y: Design.handleCenter.y - Design.handleRadius,
-                                 width: Design.handleRadius * 2, height: Design.handleRadius * 2))
-    handle.lineWidth = Design.handleStroke
-    white.setStroke()
-    handle.stroke()
-
-    // Saucer: a soft rounded bar under the cup.
-    let saucer = NSBezierPath(roundedRect: Design.saucerRect,
-                              xRadius: Design.saucerRadius, yRadius: Design.saucerRadius)
+    // Display: filled screen, neck, base.
     white.setFill()
-    saucer.fill()
+    NSBezierPath(roundedRect: Design.screenRect,
+                 xRadius: Design.screenRadius, yRadius: Design.screenRadius).fill()
+    NSBezierPath(rect: Design.neckRect).fill()
+    NSBezierPath(roundedRect: Design.baseRect,
+                 xRadius: Design.baseRadius, yRadius: Design.baseRadius).fill()
 
-    // Cup body.
-    let cup = NSBezierPath(roundedRect: Design.cupRect,
-                           xRadius: Design.cupRadius, yRadius: Design.cupRadius)
-    white.setFill()
-    cup.fill()
-
-    // Steam: two wisps above the cup.
-    steam.setStroke()
-    for baseX in Design.steamX {
-        let s = NSBezierPath()
-        s.lineWidth = Design.steamStroke
-        s.lineCapStyle = .round
-        s.move(to: NSPoint(x: baseX, y: Design.steamBase))
-        s.curve(to: NSPoint(x: baseX - 14, y: Design.steamTip),
-                controlPoint1: NSPoint(x: baseX - 26, y: 712),
-                controlPoint2: NSPoint(x: baseX + 16, y: 730))
-        s.stroke()
-    }
-
-    // Padlock on the cup body.
+    // Padlock on the screen (gold), keyhole punched to the screen colour.
     let shackle = NSBezierPath()
     shackle.lineWidth = Design.shackleStroke
     shackle.lineCapStyle = .round
@@ -171,7 +137,7 @@ func renderGlyphRep(filled: Bool, pixels: Int, previewBackground: NSColor? = nil
     }
 
     // Fit Glyph.contentBounds into 90% of the tile's point size, centered.
-    // At the shipped 18 pt tile this renders the content at 16.2 pt.
+    // At the shipped 18 pt tile this renders the content at ~16 pt wide.
     let s = CGFloat(pixels) / 2 * 0.9 / Glyph.contentBounds.width
     let half = CGFloat(pixels) / 4 // point-space center (9 pt at 36 px)
     let t = NSAffineTransform()
@@ -203,42 +169,34 @@ func renderGlyphRep(filled: Bool, pixels: Int, previewBackground: NSColor? = nil
         p.close()
         return p
     }
+    func standFill() {
+        ink.setFill()
+        NSBezierPath(rect: Glyph.neckRect).fill()
+        rounded(Glyph.baseRect, Glyph.baseRadius).fill()
+    }
 
     if filled {
-        // Solid cup with the padlock knocked out: one even-odd path
-        // (cup + lock body + shackle ring -> transparent lock silhouette).
-        let cup = NSBezierPath()
-        cup.windingRule = .evenOdd
-        cup.append(rounded(Glyph.cupRect, Glyph.cupRadius))
-        cup.append(rounded(Glyph.lockBodyRect, Glyph.lockRadius))
-        cup.append(shackleRing())
+        // Filled screen with the padlock knocked out: one even-odd path
+        // (screen + lock body + shackle ring -> transparent lock silhouette).
+        let screen = NSBezierPath()
+        screen.windingRule = .evenOdd
+        screen.append(rounded(Glyph.screenRect, Glyph.screenRadius))
+        screen.append(rounded(Glyph.lockBodyRect, Glyph.lockRadius))
+        screen.append(shackleRing())
         ink.setFill()
-        cup.fill()
-
-        let handle = oval(at: Glyph.handleCenter, radius: Glyph.handleRadius)
-        handle.lineWidth = Glyph.handleStroke
-        ink.setStroke()
-        handle.stroke()
-
-        rounded(Glyph.saucerRect, Glyph.saucerRadius).fill()
+        screen.fill()
+        standFill()
     } else {
-        // Cup as an even-odd ring (outer minus inner rounded rect).
+        // Screen as an even-odd ring (outer minus inner rounded rect).
         let ring = NSBezierPath()
         ring.windingRule = .evenOdd
-        ring.append(rounded(Glyph.cupRect, Glyph.cupRadius))
-        let inset = Glyph.cupStroke / 2
-        ring.append(rounded(Glyph.cupRect.insetBy(dx: inset, dy: inset),
-                            Glyph.cupRadius - inset))
+        ring.append(rounded(Glyph.screenRect, Glyph.screenRadius))
+        let inset = Glyph.screenStroke / 2
+        ring.append(rounded(Glyph.screenRect.insetBy(dx: inset, dy: inset),
+                            Glyph.screenRadius - inset))
         ink.setFill()
         ring.fill()
-
-        let handle = oval(at: Glyph.handleCenter, radius: Glyph.handleRadius)
-        handle.lineWidth = Glyph.handleStroke
-        ink.setStroke()
-        handle.stroke()
-
-        // Saucer.
-        rounded(Glyph.saucerRect, Glyph.saucerRadius).fill()
+        standFill()
 
         // Shackle.
         let sh = NSBezierPath()

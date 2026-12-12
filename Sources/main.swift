@@ -260,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var lastWritten = -1
     var tickTimer: Timer?
     var keepAwakeProcess: Process?
+    var appearanceObservation: NSKeyValueObservation?
     var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -290,6 +291,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 self?.updateIcon()
             }
             .store(in: &cancellables)
+
+        // Swap glyph palettes when the menu bar appearance changes.
+        appearanceObservation = NSApp.observe(\.effectiveAppearance, options: []) {
+            [weak self] _, _ in self?.updateIcon()
+        }
 
         if CommandLine.arguments.contains("--show-settings") {
             DispatchQueue.main.async { [weak self] in
@@ -367,17 +373,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     // Menu bar glyphs rendered by scripts/make_icon.swift, shipped in the
-    // bundle as template images so macOS tints them for light/dark menu bars.
-    private static let glyphs: [String: NSImage] = [
+    // bundle as colored (non-template) images: gold lock accent + neutral
+    // structure, one palette per menu bar appearance.
+    private static let glyphsDark: [String: NSImage] = [
         "menubar-icon": loadGlyph("menubar-icon"),
         "menubar-icon-fill": loadGlyph("menubar-icon-fill"),
         "menubar-icon-off": loadGlyph("menubar-icon-off"),
         "menubar-icon-fill-off": loadGlyph("menubar-icon-fill-off"),
     ].compactMapValues { $0 }
+    private static let glyphsLight: [String: NSImage] = [
+        "menubar-icon": loadGlyph("menubar-icon-light"),
+        "menubar-icon-fill": loadGlyph("menubar-icon-fill-light"),
+        "menubar-icon-off": loadGlyph("menubar-icon-off-light"),
+        "menubar-icon-fill-off": loadGlyph("menubar-icon-fill-off-light"),
+    ].compactMapValues { $0 }
 
     private static func loadGlyph(_ name: String) -> NSImage? {
         guard let img = Bundle.main.image(forResource: NSImage.Name(name)) else { return nil }
-        img.isTemplate = true
+        img.isTemplate = false
         img.size = NSSize(width: 18, height: 18)
         return img
     }
@@ -402,9 +415,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func updateIcon() {
         let name = Self.glyphResourceName(enabled: config.enabled, keepAwake: config.keepAwake)
-        statusItem?.button?.image = Self.glyphs[name]
-            ?? Self.glyphs["menubar-icon"]
+        // Colored glyphs carry their own palette, so pick the set that
+        // matches the menu bar appearance.
+        let set = isDarkBar ? Self.glyphsDark : Self.glyphsLight
+        statusItem?.button?.image = set[name]
+            ?? Self.glyphsDark[name]
+            ?? Self.glyphsLight[name]
             ?? fallbackSymbol(enabled: config.enabled)
+    }
+
+    // The status item button's appearance follows the menu bar, so it is the
+    // right source for palette switching (wallpaper tinting can make the bar
+    // dark even while the system is in light mode).
+    private var isDarkBar: Bool {
+        let appearance = statusItem?.button?.effectiveAppearance ?? NSApp.effectiveAppearance
+        return appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     }
 
     // MARK: actions

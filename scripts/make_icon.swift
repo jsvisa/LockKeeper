@@ -53,27 +53,27 @@ enum Design {
 // stays readable at 18 pt. All shapes are even-odd filled paths (no
 // compositing tricks).
 enum Glyph {
-    static let screenRect = NSRect(x: 250, y: 380, width: 524, height: 320)
-    static let screenRadius: CGFloat = 60
+    static let screenRect = NSRect(x: 230, y: 330, width: 564, height: 340)
+    static let screenRadius: CGFloat = 64
     static let screenStroke: CGFloat = 56
-    static let neckRect = NSRect(x: 462, y: 322, width: 100, height: 58)
-    static let baseRect = NSRect(x: 380, y: 290, width: 264, height: 32)
+    static let neckRect = NSRect(x: 462, y: 262, width: 100, height: 68)
+    static let baseRect = NSRect(x: 380, y: 230, width: 264, height: 32)
     static let baseRadius: CGFloat = 16
-    static let lockBodyRect = NSRect(x: 466, y: 506, width: 92, height: 68)
-    static let lockRadius: CGFloat = 18
-    static let shackleCenter = NSPoint(x: 512, y: 574)
-    static let shackleRadius: CGFloat = 24
-    static let shackleStroke: CGFloat = 22
-    static let keyholeCenter = NSPoint(x: 512, y: 548)
-    static let keyholeRadius: CGFloat = 12
-    static let keyholeStem = NSRect(x: 504, y: 516, width: 16, height: 22)
+    static let lockBodyRect = NSRect(x: 417, y: 425, width: 190, height: 135)
+    static let lockRadius: CGFloat = 28
+    static let shackleCenter = NSPoint(x: 512, y: 560)
+    static let shackleRadius: CGFloat = 50
+    static let shackleStroke: CGFloat = 36
+    static let keyholeCenter = NSPoint(x: 512, y: 500)
+    static let keyholeRadius: CGFloat = 18
+    static let keyholeStem = NSRect(x: 503, y: 452, width: 18, height: 48)
     // Bounding box of the content above; the glyph is fitted and centered.
-    static let contentBounds = NSRect(x: 250, y: 290, width: 524, height: 410)
+    static let contentBounds = NSRect(x: 230, y: 230, width: 564, height: 398)
     // Diagonal slash drawn across the glyph when scheduling is disabled
     // (macOS-style "off" mark; spans the whole tile).
-    static let slashFrom = NSPoint(x: 282, y: 322)
-    static let slashTo = NSPoint(x: 742, y: 678)
-    static let slashStroke: CGFloat = 40
+    static let slashFrom = NSPoint(x: 268, y: 264)
+    static let slashTo = NSPoint(x: 756, y: 596)
+    static let slashStroke: CGFloat = 42
 }
 
 // MARK: - app icon
@@ -126,7 +126,8 @@ func renderAppIcon() -> NSImage {
 // MARK: - menu bar glyphs (template images: black shapes, alpha carries the shape)
 
 func renderGlyphRep(filled: Bool, disabled: Bool = false,
-                    pixels: Int, previewBackground: NSColor? = nil) -> NSBitmapImageRep {
+                    pixels: Int, previewBackground: NSColor? = nil,
+                    neutral: NSColor = .black, accent: NSColor = .black) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                isPlanar: false, colorSpaceName: .calibratedRGB,
@@ -143,16 +144,23 @@ func renderGlyphRep(filled: Bool, disabled: Bool = false,
     }
 
     // Fit Glyph.contentBounds into 90% of the tile's point size, centered.
-    // At the shipped 18 pt tile this renders the content at ~16 pt wide.
-    let s = CGFloat(pixels) / 2 * 0.9 / Glyph.contentBounds.width
-    let half = CGFloat(pixels) / 4 // point-space center (9 pt at 36 px)
+    // At the shipped 18 pt tile this renders the content at ~16 pt.
+    let tilePt = CGFloat(pixels) / 2
+    let s = min(tilePt * 0.9 / Glyph.contentBounds.width,
+                tilePt * 0.9 / Glyph.contentBounds.height)
+    let half = tilePt / 2 // point-space center (9 pt at 36 px)
     let t = NSAffineTransform()
     t.translateX(by: half, yBy: half)
     t.scale(by: s)
     t.translateX(by: -Glyph.contentBounds.midX, yBy: -Glyph.contentBounds.midY)
     t.concat()
 
-    let ink = NSColor.black
+    // Colored glyphs (non-template): neutral structure + gold lock accent,
+    // echoing the app icon. Disabled variants dim both colors; the slash
+    // carries the "off" semantics.
+    let dim = disabled ? 0.6 : 1.0
+    let neutral = neutral.withAlphaComponent(dim)
+    let accent = accent.withAlphaComponent(dim)
 
     func rounded(_ rect: NSRect, _ radius: CGFloat) -> NSBezierPath {
         NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
@@ -176,7 +184,7 @@ func renderGlyphRep(filled: Bool, disabled: Bool = false,
         return p
     }
     func standFill() {
-        ink.setFill()
+        neutral.setFill()
         NSBezierPath(rect: Glyph.neckRect).fill()
         rounded(Glyph.baseRect, Glyph.baseRadius).fill()
     }
@@ -210,7 +218,7 @@ func renderGlyphRep(filled: Bool, disabled: Bool = false,
         line.line(to: Glyph.slashTo)
         line.lineWidth = Glyph.slashStroke
         line.lineCapStyle = .round
-        ink.setStroke()
+        neutral.setStroke()
         line.stroke()
     }
 
@@ -223,7 +231,7 @@ func renderGlyphRep(filled: Bool, disabled: Bool = false,
         screen.append(rounded(Glyph.lockBodyRect, Glyph.lockRadius))
         screen.append(shackleRing())
         if disabled { screen.append(slashCapsule()) }
-        ink.setFill()
+        accent.setFill()
         screen.fill()
         standFill()
     } else {
@@ -234,16 +242,17 @@ func renderGlyphRep(filled: Bool, disabled: Bool = false,
         let inset = Glyph.screenStroke / 2
         ring.append(rounded(Glyph.screenRect.insetBy(dx: inset, dy: inset),
                             Glyph.screenRadius - inset))
-        ink.setFill()
+        neutral.setFill()
         ring.fill()
         standFill()
 
-        // Shackle.
+        // Shackle (gold, part of the lock).
         let sh = NSBezierPath()
         sh.appendArc(withCenter: Glyph.shackleCenter, radius: Glyph.shackleRadius,
                      startAngle: 0, endAngle: 180, clockwise: false)
         sh.lineWidth = Glyph.shackleStroke
         sh.lineCapStyle = .round
+        accent.setStroke()
         sh.stroke()
 
         // Solid lock body with the keyhole knocked out (even-odd).
@@ -252,7 +261,7 @@ func renderGlyphRep(filled: Bool, disabled: Bool = false,
         lock.append(rounded(Glyph.lockBodyRect, Glyph.lockRadius))
         lock.append(oval(at: Glyph.keyholeCenter, radius: Glyph.keyholeRadius))
         lock.appendRect(Glyph.keyholeStem)
-        ink.setFill()
+        accent.setFill()
         lock.fill()
 
         // Painted-over slash; the outline has no large ink area to punch.
@@ -282,17 +291,29 @@ writePNG(png, to: "\(outDir)/icon-1024.png")
 
 // menu bar glyphs: normal / filled, plus the slashed "scheduling off"
 // variant of each; the app picks by state (AppDelegate.glyphResourceName).
-for (name, filled, disabled) in [("menubar-icon", false, false),
-                                 ("menubar-icon-fill", true, false),
-                                 ("menubar-icon-off", false, true),
-                                 ("menubar-icon-fill-off", true, true)] {
-    let glyphPNG = renderGlyphRep(filled: filled, disabled: disabled, pixels: 36)
-        .representation(using: .png, properties: [:])!
-    writePNG(glyphPNG, to: "\(outDir)/\(name).png")
-    if preview {
-        let big = renderGlyphRep(filled: filled, disabled: disabled, pixels: 512,
-                                 previewBackground: color(0xE8EAF2))
+// Two palettes (non-template colored glyphs): the dark-bar set keeps the
+// plain names, the light-bar set gets a "-light" suffix — the app switches
+// by effectiveAppearance. Gold echoes the app icon's padlock.
+let palettes: [(String, NSColor, NSColor)] = [
+    ("", color(0xF2F4F8), color(0xFFC53D)),   // dark bar: soft white + gold
+    ("-light", color(0x2A2C31), color(0xC78800)), // light bar: near-black + darker gold
+]
+for (suffix, neutral, accent) in palettes {
+    for (base, filled, disabled) in [("menubar-icon", false, false),
+                                     ("menubar-icon-fill", true, false),
+                                     ("menubar-icon-off", false, true),
+                                     ("menubar-icon-fill-off", true, true)] {
+        let glyphPNG = renderGlyphRep(filled: filled, disabled: disabled, pixels: 36,
+                                      neutral: neutral, accent: accent)
             .representation(using: .png, properties: [:])!
-        writePNG(big, to: "\(outDir)/preview-\(name).png")
+        writePNG(glyphPNG, to: "\(outDir)/\(base)\(suffix).png")
+        if preview {
+            let isDark = suffix.isEmpty
+            let big = renderGlyphRep(filled: filled, disabled: disabled, pixels: 512,
+                                     previewBackground: isDark ? color(0x4A5068) : color(0xE8EAF2),
+                                     neutral: neutral, accent: accent)
+                .representation(using: .png, properties: [:])!
+            writePNG(big, to: "\(outDir)/preview-\(isDark ? "" : "light-")\(base).png")
+        }
     }
 }

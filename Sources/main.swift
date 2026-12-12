@@ -287,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             .sink { [weak self] _ in
                 self?.syncKeepAwake()
                 self?.applyPolicy()
+                self?.updateIcon()
             }
             .store(in: &cancellables)
 
@@ -367,8 +368,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // Menu bar glyphs rendered by scripts/make_icon.swift, shipped in the
     // bundle as template images so macOS tints them for light/dark menu bars.
-    private static let glyphNormal = loadGlyph("menubar-icon")
-    private static let glyphFilled = loadGlyph("menubar-icon-fill")
+    private static let glyphs: [String: NSImage] = [
+        "menubar-icon": loadGlyph("menubar-icon"),
+        "menubar-icon-fill": loadGlyph("menubar-icon-fill"),
+        "menubar-icon-off": loadGlyph("menubar-icon-off"),
+        "menubar-icon-fill-off": loadGlyph("menubar-icon-fill-off"),
+    ].compactMapValues { $0 }
 
     private static func loadGlyph(_ name: String) -> NSImage? {
         guard let img = Bundle.main.image(forResource: NSImage.Name(name)) else { return nil }
@@ -377,15 +382,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         return img
     }
 
-    private func fallbackSymbol(filled: Bool) -> NSImage? {
-        let name = filled ? "cup.and.saucer.fill" : "cup.and.saucer"
+    // Glyph resource for a state, pure so tests can cover it. The slashed
+    // variant communicates "scheduling off" at a glance; the fill variant
+    // communicates keep-awake on (priority below the slash).
+    static func glyphResourceName(enabled: Bool, keepAwake: Bool) -> String {
+        switch (enabled, keepAwake) {
+        case (true, false): return "menubar-icon"
+        case (true, true): return "menubar-icon-fill"
+        case (false, false): return "menubar-icon-off"
+        case (false, true): return "menubar-icon-fill-off"
+        }
+    }
+
+    private func fallbackSymbol(enabled: Bool) -> NSImage? {
+        let name = enabled ? "lock.display" : "lock.open.display"
         return NSImage(systemSymbolName: name, accessibilityDescription: "LockKeeper")?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
     }
 
     func updateIcon() {
-        let img = (config.keepAwake ? Self.glyphFilled : nil) ?? Self.glyphNormal
-        statusItem?.button?.image = img ?? fallbackSymbol(filled: config.keepAwake)
+        let name = Self.glyphResourceName(enabled: config.enabled, keepAwake: config.keepAwake)
+        statusItem?.button?.image = Self.glyphs[name]
+            ?? Self.glyphs["menubar-icon"]
+            ?? fallbackSymbol(enabled: config.enabled)
     }
 
     // MARK: actions

@@ -76,4 +76,17 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(Config.presetBatteryIdleMinutes, 5)
         XCTAssertEqual(Config.presetNightIdleMinutes, 10)
     }
+
+    // MARK: status icon selection
+
+    func testGlyphResourceCoversAllStates() {
+        XCTAssertEqual(AppDelegate.glyphResourceName(enabled: true, keepAwake: false),
+                       "menubar-icon")
+        XCTAssertEqual(AppDelegate.glyphResourceName(enabled: true, keepAwake: true),
+                       "menubar-icon-fill")
+        XCTAssertEqual(AppDelegate.glyphResourceName(enabled: false, keepAwake: false),
+                       "menubar-icon-off")
+        XCTAssertEqual(AppDelegate.glyphResourceName(enabled: false, keepAwake: true),
+                       "menubar-icon-fill-off")
+    }
 }

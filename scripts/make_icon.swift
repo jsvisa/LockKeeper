@@ -69,6 +69,11 @@ enum Glyph {
     static let keyholeStem = NSRect(x: 504, y: 516, width: 16, height: 22)
     // Bounding box of the content above; the glyph is fitted and centered.
     static let contentBounds = NSRect(x: 250, y: 290, width: 524, height: 410)
+    // Diagonal slash drawn across the glyph when scheduling is disabled
+    // (macOS-style "off" mark; spans the whole tile).
+    static let slashFrom = NSPoint(x: 282, y: 322)
+    static let slashTo = NSPoint(x: 742, y: 678)
+    static let slashStroke: CGFloat = 40
 }
 
 // MARK: - app icon
@@ -120,7 +125,8 @@ func renderAppIcon() -> NSImage {
 
 // MARK: - menu bar glyphs (template images: black shapes, alpha carries the shape)
 
-func renderGlyphRep(filled: Bool, pixels: Int, previewBackground: NSColor? = nil) -> NSBitmapImageRep {
+func renderGlyphRep(filled: Bool, disabled: Bool = false,
+                    pixels: Int, previewBackground: NSColor? = nil) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                isPlanar: false, colorSpaceName: .calibratedRGB,
@@ -175,6 +181,39 @@ func renderGlyphRep(filled: Bool, pixels: Int, previewBackground: NSColor? = nil
         rounded(Glyph.baseRect, Glyph.baseRadius).fill()
     }
 
+    // Slash stroke converted to a filled capsule, so it can join the even-odd
+    // path and punch a transparent band through the filled screen (macOS-style
+    // "off" mark; where it crosses the lock hole it stays ink, as in system
+    // slashed glyphs).
+    func slashCapsule() -> NSBezierPath {
+        let a = Glyph.slashFrom, b = Glyph.slashTo
+        let dx = b.x - a.x, dy = b.y - a.y
+        let len = hypot(dx, dy)
+        let angDeg = atan2(dy, dx) * 180 / .pi
+        let hw = Glyph.slashStroke / 2
+        let nx = -dy / len * hw, ny = dx / len * hw
+        let p = NSBezierPath()
+        p.move(to: NSPoint(x: a.x + nx, y: a.y + ny))
+        p.line(to: NSPoint(x: b.x + nx, y: b.y + ny))
+        p.appendArc(withCenter: b, radius: hw,
+                    startAngle: angDeg + 90, endAngle: angDeg - 90, clockwise: true)
+        p.line(to: NSPoint(x: a.x - nx, y: a.y - ny))
+        p.appendArc(withCenter: a, radius: hw,
+                    startAngle: angDeg - 90, endAngle: angDeg + 90, clockwise: true)
+        p.close()
+        return p
+    }
+    // Diagonal slash painted on top (used for the outline glyph).
+    func slashOverlay() {
+        let line = NSBezierPath()
+        line.move(to: Glyph.slashFrom)
+        line.line(to: Glyph.slashTo)
+        line.lineWidth = Glyph.slashStroke
+        line.lineCapStyle = .round
+        ink.setStroke()
+        line.stroke()
+    }
+
     if filled {
         // Filled screen with the padlock knocked out: one even-odd path
         // (screen + lock body + shackle ring -> transparent lock silhouette).
@@ -183,6 +222,7 @@ func renderGlyphRep(filled: Bool, pixels: Int, previewBackground: NSColor? = nil
         screen.append(rounded(Glyph.screenRect, Glyph.screenRadius))
         screen.append(rounded(Glyph.lockBodyRect, Glyph.lockRadius))
         screen.append(shackleRing())
+        if disabled { screen.append(slashCapsule()) }
         ink.setFill()
         screen.fill()
         standFill()
@@ -214,6 +254,11 @@ func renderGlyphRep(filled: Bool, pixels: Int, previewBackground: NSColor? = nil
         lock.appendRect(Glyph.keyholeStem)
         ink.setFill()
         lock.fill()
+
+        // Painted-over slash; the outline has no large ink area to punch.
+        if disabled {
+            slashOverlay()
+        }
     }
 
     NSGraphicsContext.restoreGraphicsState()
@@ -235,13 +280,17 @@ guard let tiff = appIcon.tiffRepresentation,
 }
 writePNG(png, to: "\(outDir)/icon-1024.png")
 
-// menu bar glyphs
-for (name, filled) in [("menubar-icon", false), ("menubar-icon-fill", true)] {
-    let glyphPNG = renderGlyphRep(filled: filled, pixels: 36)
+// menu bar glyphs: normal / filled, plus the slashed "scheduling off"
+// variant of each; the app picks by state (AppDelegate.glyphResourceName).
+for (name, filled, disabled) in [("menubar-icon", false, false),
+                                 ("menubar-icon-fill", true, false),
+                                 ("menubar-icon-off", false, true),
+                                 ("menubar-icon-fill-off", true, true)] {
+    let glyphPNG = renderGlyphRep(filled: filled, disabled: disabled, pixels: 36)
         .representation(using: .png, properties: [:])!
     writePNG(glyphPNG, to: "\(outDir)/\(name).png")
     if preview {
-        let big = renderGlyphRep(filled: filled, pixels: 512,
+        let big = renderGlyphRep(filled: filled, disabled: disabled, pixels: 512,
                                  previewBackground: color(0xE8EAF2))
             .representation(using: .png, properties: [:])!
         writePNG(big, to: "\(outDir)/preview-\(name).png")

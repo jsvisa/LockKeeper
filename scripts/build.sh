@@ -25,6 +25,9 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 if [ -f Resources/AppIcon.icns ]; then
     cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
+for f in menubar-icon.png menubar-icon-fill.png; do
+    [ -f "Resources/$f" ] && cp "Resources/$f" "$APP/Contents/Resources/$f"
+done
 mkdir -p "$APP/Contents/Resources/en.lproj" "$APP/Contents/Resources/zh-Hans.lproj"
 
 echo "==> codesign (ad-hoc)"

@@ -289,11 +289,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                       "Night → lock after \(mins) min idle")
     }
 
-    func updateIcon() {
-        let name = config.keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer"
-        let img = NSImage(systemSymbolName: name, accessibilityDescription: "LockKeeper")?
+    // Menu bar glyphs rendered by scripts/make_icon.swift, shipped in the
+    // bundle as template images so macOS tints them for light/dark menu bars.
+    private static let glyphNormal = loadGlyph("menubar-icon")
+    private static let glyphFilled = loadGlyph("menubar-icon-fill")
+
+    private static func loadGlyph(_ name: String) -> NSImage? {
+        guard let img = Bundle.main.image(forResource: NSImage.Name(name)) else { return nil }
+        img.isTemplate = true
+        img.size = NSSize(width: 18, height: 18)
+        return img
+    }
+
+    private func fallbackSymbol(filled: Bool) -> NSImage? {
+        let name = filled ? "cup.and.saucer.fill" : "cup.and.saucer"
+        return NSImage(systemSymbolName: name, accessibilityDescription: "LockKeeper")?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        statusItem?.button?.image = img
+    }
+
+    func updateIcon() {
+        let img = (config.keepAwake ? Self.glyphFilled : nil) ?? Self.glyphNormal
+        statusItem?.button?.image = img ?? fallbackSymbol(filled: config.keepAwake)
     }
 
     // MARK: actions

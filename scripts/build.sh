@@ -18,8 +18,9 @@ AGENT_LABEL=local.lockkeeper
 rm -rf dist
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-echo "==> compiling Sources/main.swift"
-swiftc -O -swift-version 5 Sources/main.swift -o "$APP/Contents/MacOS/$APP_NAME"
+echo "==> swift build (release)"
+swift build -c release
+cp ".build/release/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 if [ -f Resources/AppIcon.icns ]; then

@@ -105,10 +105,15 @@ enum Policy {
         return runCmd(path, ["-g", "batt"]).contains("AC Power")
     }
 
-    static func idleSeconds(_ c: Config) -> Int {
+    static func idleSeconds(_ c: Config, date: Date = Date()) -> Int {
+        idleSeconds(c, onAC: onAC(), date: date)
+    }
+
+    // Pure core (no shell-outs) so tests can cover the scheduling matrix.
+    static func idleSeconds(_ c: Config, onAC: Bool, date: Date) -> Int {
         guard c.enabled else { return 0 }
-        if isDaytime(c) {
-            return (onAC() ? c.acIdleMinutes : c.batteryIdleMinutes) * 60
+        if isDaytime(c, date: date) {
+            return (onAC ? c.acIdleMinutes : c.batteryIdleMinutes) * 60
         }
         return c.nightIdleMinutes * 60
     }
@@ -166,6 +171,77 @@ enum Policy {
         } else {
             try? d.write(to: URL(fileURLWithPath: path))
         }
+    }
+}
+
+// MARK: - Start at Login (launchd agent)
+//
+// The toggle installs/removes a per-user launchd agent in ~/Library/LaunchAgents.
+// Using launchd (rather than SMAppService) keeps one mechanism for both login
+// start and crash auto-restart (KeepAlive SuccessfulExit=false; a normal quit
+// stays quit), and works without a Developer ID signing.
+
+enum LoginItem {
+    static let label = "local.lockkeeper"
+
+    static var plistURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(label).plist")
+    }
+
+    static func install() {
+        guard let exe = Bundle.main.executableURL else { return }
+        let agents = plistURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+
+        let plist: [String: Any] = [
+            "Label": label,
+            "ProgramArguments": [exe.path],
+            "RunAtLoad": true,
+            "KeepAlive": ["SuccessfulExit": false],
+            "Comment": "LockKeeper menubar app: idle-lock scheduler + keep-awake toggle.",
+        ]
+        guard let data = try? PropertyListSerialization.data(
+            fromPropertyList: plist, format: .xml, options: 0) else { return }
+        do {
+            try data.write(to: plistURL)
+        } catch {
+            Policy.debugLog("write LaunchAgents plist failed: \(error)")
+            return
+        }
+        launchctl(["bootstrap", "gui/\(getuid())", plistURL.path])
+    }
+
+    static func uninstall() {
+        launchctl(["bootout", "gui/\(getuid())/\(label)"])
+        try? FileManager.default.removeItem(at: plistURL)
+    }
+
+    /// True when the agent is loaded or its plist is in place.
+    static func isEnabled() -> Bool {
+        FileManager.default.fileExists(atPath: plistURL.path)
+    }
+
+    /// launchctl exit status; output goes to the debug log on failure.
+    @discardableResult
+    private static func launchctl(_ args: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        p.arguments = args
+        let err = Pipe()
+        p.standardError = err
+        p.standardOutput = Pipe()
+        do { try p.run() } catch { return -1 }
+        p.waitUntilExit()
+        if p.terminationStatus != 0 {
+            let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(),
+                             encoding: .utf8) ?? ""
+            // "already bootstrapped" is fine when idempotently installing.
+            if !msg.contains("already bootstrapped") {
+                Policy.debugLog("launchctl \(args.first ?? ""): exit \(p.terminationStatus) \(msg)")
+            }
+        }
+        return p.terminationStatus
     }
 }
 
@@ -385,6 +461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
 struct SettingsView: View {
     @ObservedObject var c = Config.shared
+    @State private var startAtLogin = LoginItem.isEnabled()
 
     private var isStandardPreset: Bool {
         c.dayStartHour == Config.presetDayStartHour &&
@@ -452,6 +529,16 @@ struct SettingsView: View {
             Toggle(L10n.t("保持唤醒（防睡眠，同 KYA）", "Keep awake (prevent sleep, like KYA)"),
                    isOn: $c.keepAwake)
 
+            Toggle(L10n.t("登录时启动", "Start at Login"), isOn: $startAtLogin)
+                .onChange(of: startAtLogin) { on in
+                    if on { LoginItem.install() } else { LoginItem.uninstall() }
+                    startAtLogin = LoginItem.isEnabled()
+                }
+            Text(L10n.t("开机自动启动，崩溃后自动重启（launchd）；正常退出后不重启。",
+                        "Launches at login and auto-restarts after a crash (launchd). A normal quit stays quit."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
             Text(L10n.t("手动锁屏 Ctrl+Cmd+Q 任何时候都可用。改动立即生效。",
                         "Manual lock with Ctrl+Cmd+Q works anytime. Changes apply immediately."))
                 .font(.footnote)
@@ -490,6 +577,17 @@ struct SettingsView: View {
 }
 
 // MARK: - entry point
+
+// Single-instance guard: when a second copy starts (e.g. the user opens the
+// app manually while the launchd agent already launched it), activate the
+// running one and exit cleanly — exit code 0 keeps launchd from restarting us.
+let me = NSRunningApplication.current
+let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.lockkeeper")
+    .filter { $0 != me && !$0.isTerminated }
+if let other = running.first {
+    other.activate()
+    exit(0)
+}
 
 let app = NSApplication.shared
 let delegate = AppDelegate()

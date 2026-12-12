@@ -6,9 +6,9 @@
 
 **A native macOS menubar app that schedules *when your Mac locks* — by time of day and power source — with a built-in keep-awake toggle.**
 
-[![macOS 12+](https://img.shields.io/badge/macOS-12%2B-black)](#) [![Swift](https://img.shields.io/badge/Swift-single%20file-orange)](#) [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black)](#) [![Swift](https://img.shields.io/badge/Swift-single%20file-orange)](#) [![tests](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml/badge.svg)](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-[中文说明](#中文说明) · [Screenshots](#screenshots) · [Why not KeepingYouAwake?](#why-not-keepingyouawake)
+[中文说明](#中文说明) · [Screenshots](#screenshots) · [Why not KeepingYouAwake?](#why-not-keepingyouawake) · [Install via Homebrew](#install-via-homebrew)
 
 </div>
 
@@ -51,17 +51,26 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 
 ## Features
 
-- ☕ **Menubar app** (LSUIElement) — a cup icon that fills when keep-awake is on
+- ☕ **Menubar app** (LSUIElement) — a cup-and-padlock icon that fills when keep-awake is on
 - ⏱ **Idle-lock schedule**: separate idle timeouts for day-on-power / day-on-battery / night
 - 📋 **Templates**: ships with a "default template"; tweak any value and it becomes "Custom"
 - 🔋 **Power-aware**: reads the power source every 30 s; switching to battery re-locks within a minute
 - 🌙 **Bilingual**: English and 简体中文, follows the system language
 - 🚀 **Keep awake**: KYA-style toggle backed by `caffeinate -i -d -w <pid>` — crash-safe, no orphan processes
+- 💻 **Start at Login**: one toggle — installs a per-user launchd agent (login start + crash auto-restart)
 - 🪶 **Featherweight**: one Swift file, no Sparkle, no dependencies, no admin rights, ~20 MB idle
+
+## Install via Homebrew
+
+```sh
+brew install --cask jsvisa/tap/lockkeeper
+```
+
+Or grab a prebuilt app zip from the [latest release](https://github.com/jsvisa/LockKeeper/releases/latest). The builds are ad-hoc signed (no Apple Developer ID), so the first launch needs a right-click → **Open**, or clear quarantine with `xattr -d com.apple.quarantine /Applications/LockKeeper.app`.
 
 ## Build & install
 
-Requires macOS 12+ and Xcode command line tools (`xcode-select --install`).
+Requires macOS 13+ and Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/jsvisa/LockKeeper.git
@@ -69,14 +78,22 @@ cd LockKeeper
 ./scripts/build.sh --install
 ```
 
-That builds, ad-hoc signs, installs to `~/Applications`, and launches the app. The icon is reproducible from source (`swift scripts/make_icon.swift`).
+That runs `swift build -c release`, ad-hoc signs, installs to `~/Applications`, and launches the app. The icon is reproducible from source (`swift scripts/make_icon.swift`).
+
+### Run tests
+
+```sh
+swift test
+```
+
+Unit tests cover the scheduling matrix (day/night boundaries, wrapped windows, power-source branches, disabled state) and run in CI on every push.
 
 ### Run at login
 
-LockKeeper doesn't register itself anywhere. Add it once to **System Settings → General → Login Items**, or install the optional launchd agent so crashes auto-restart it (a normal quit stays quit):
+Enable **Start at Login** in the settings window — LockKeeper installs a per-user launchd agent in `~/Library/LaunchAgents/local.lockkeeper.plist`, which starts it at login *and* auto-restarts it after a crash (a normal quit stays quit; a second copy you launch manually just activates the running one). To manage it by hand instead:
 
 ```sh
-cp scripts/local.lockkeeper.plist ~/Library/LaunchAgents/
+cp scripts/local.lockkeeper.plist ~/Library/LaunchAgents/   # edit the REPLACE_ME path first
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.lockkeeper.plist
 ```
 
@@ -100,12 +117,20 @@ Every 30 seconds the app computes the desired screen-saver idle timeout from the
 | 夜间 | 10 分钟 |
 | 关闭调度 | 不自动锁屏 |
 
-构建与安装：
+构建与安装（需要 macOS 13+ 和 Xcode 命令行工具）：
+
+```sh
+brew install --cask jsvisa/tap/lockkeeper
+```
+
+或从源码构建：
 
 ```sh
 git clone https://github.com/jsvisa/LockKeeper.git
 cd LockKeeper && ./scripts/build.sh --install
 ```
+
+设置里的「登录时启动」开关会安装 launchd agent：开机自启动、崩溃自动重启，正常退出不重启。单测：`swift test`。
 
 手动锁屏 `Ctrl+Cmd+Q` 任何时候都可用；设置里的「模板」可一键恢复默认值。界面中文 / English 跟随系统语言。
 

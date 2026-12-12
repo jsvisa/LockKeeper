@@ -431,7 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(.separator())
 
         let awake = NSMenuItem(
-            title: L10n.t("保持唤醒（防睡眠）", "Keep awake (prevent sleep)"),
+            title: L10n.t("保持唤醒（系统不睡）", "Keep awake (no system sleep)"),
             action: #selector(toggleKeepAwake), keyEquivalent: "")
         awake.target = self
         awake.state = config.keepAwake ? .on : .off
@@ -605,9 +605,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-            // -i: prevent idle system sleep, -d: prevent display sleep,
+            // -i: prevent idle *system* sleep so background work and the
+            //     network keep running. Deliberately no -d: on macOS 27+ a
+            //     PreventUserIdleDisplaySleep assertion suppresses the
+            //     screen saver too, so the idle lock would never fire.
             // -w: exit when LockKeeper exits (crash-safe, no orphan process)
-            p.arguments = ["-i", "-d", "-w",
+            p.arguments = ["-i", "-w",
                            String(ProcessInfo.processInfo.processIdentifier)]
             do {
                 try p.run()
@@ -662,7 +665,8 @@ struct SettingsView: View {
 
             Divider()
 
-            Toggle(L10n.t("保持唤醒（防睡眠，同 KYA）", "Keep awake (prevent sleep, like KYA)"),
+            Toggle(L10n.t("保持唤醒（系统不睡，屏幕照常锁屏）",
+                          "Keep awake (system stays awake; screen still locks)"),
                    isOn: $c.keepAwake)
 
             Toggle(L10n.t("息屏且断网时暂停防睡眠",

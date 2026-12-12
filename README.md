@@ -30,7 +30,7 @@ But the lock screen is **not** caused by sleep. On stock macOS the chain that ac
 idle → screen saver starts → "Require password" policy (immediate) → locked
 ```
 
-Sleep-prevention assertions never touch the screen saver, which is why a running KeepingYouAwake still ends with a locked screen. LockKeeper schedules the **lock itself** — the screen saver idle timer — and layers the keep-awake function on top, so one menubar app does both:
+Sleep-prevention assertions never touch the screen saver — with one big caveat: **on macOS 27+**, assertions that prevent *display* sleep (`caffeinate -d`, KeepingYouAwake) suppress the screen saver too, so a running KYA ends with a screen that never locks. That's why LockKeeper's keep-awake holds only the **system**-sleep assertion (`caffeinate -i`): background work and the network keep running, and the display still sleeps and locks on schedule. LockKeeper schedules the **lock itself** — the screen saver idle timer — and layers the keep-awake function on top, so one menubar app does both:
 
 | | KeepingYouAwake | LockKeeper |
 |---|---|---|
@@ -55,7 +55,7 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 - ⏱ **Idle-lock schedule**: separate idle timeouts for day-on-power / day-on-battery / night
 - 🔋 **Power-aware**: reads the power source every 30 s; switching to battery re-locks within a minute
 - 🌙 **Bilingual**: English and 简体中文, follows the system language
-- 🚀 **Keep awake**: KYA-style toggle backed by `caffeinate -i -d -w <pid>` — crash-safe, no orphan processes
+- 🚀 **Keep awake**: system stays awake (background work + network keep running) while the screen still locks on schedule — backed by `caffeinate -i -w <pid>`, crash-safe, no orphan processes
 - 💻 **Start at Login**: one toggle — installs a per-user launchd agent (login start + crash auto-restart)
 - 🪶 **Featherweight**: one Swift file, no Sparkle, no dependencies, no admin rights, ~20 MB idle
 
@@ -107,7 +107,7 @@ Every 30 seconds the app computes the desired screen-saver idle timeout from the
 
 **LockKeeper** 是一个原生 macOS 菜单栏小工具：**按时间段和电源状态调度「何时锁屏」**，并内置 KYA 式「保持唤醒」开关。
 
-为什么不用 KeepingYouAwake？KYA / Caffeine / `caffeinate` 只阻止**系统睡眠**，而锁屏的真正触发链路是「闲置 → screensaver 启动 → 立即要求密码」，防睡眠根本拦不住 screensaver——这就是「开着 KYA 还是会锁屏」的原因。LockKeeper 直接调度 screensaver 的闲置计时器：
+为什么不用 KeepingYouAwake？KYA / Caffeine / `caffeinate` 靠 IOPMAssertion 阻止睡眠，而锁屏的真正触发链路是「闲置 → screensaver 启动 → 立即要求密码」。注意：**macOS 27 起，阻止 display sleep 的 assertion（`caffeinate -d`、KYA）会把 screensaver 一起拦掉**，开着 KYA 屏幕就不再自动锁定——所以 LockKeeper 的「保持唤醒」只持系统睡眠 assertion（`caffeinate -i`）：后台与网络继续跑，屏幕照常按调度锁定。LockKeeper 直接调度 screensaver 的闲置计时器：
 
 | 场景 | 闲置多久锁屏 |
 |---|---|

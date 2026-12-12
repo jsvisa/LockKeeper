@@ -18,6 +18,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import Network
 
 // MARK: - Localization (zh / en, follows system language)
 
@@ -50,6 +51,11 @@ final class Config: ObservableObject {
 
     @Published var enabled: Bool { didSet { ud.set(enabled, forKey: "enabled") } }
     @Published var keepAwake: Bool { didSet { ud.set(keepAwake, forKey: "keepAwake") } }
+    // Pause keep-awake while the screens are asleep AND the network is
+    // unreachable, so the Mac can actually idle-sleep when the owner is away.
+    @Published var pauseWhenScreensOffOffline: Bool {
+        didSet { ud.set(pauseWhenScreensOffOffline, forKey: "pauseWhenScreensOffOffline") }
+    }
     @Published var dayStartHour: Int { didSet { ud.set(dayStartHour, forKey: "dayStartHour") } }
     @Published var dayEndHour: Int { didSet { ud.set(dayEndHour, forKey: "dayEndHour") } }
     @Published var acIdleMinutes: Int { didSet { ud.set(acIdleMinutes, forKey: "acIdleMinutes") } }
@@ -62,6 +68,7 @@ final class Config: ObservableObject {
         ud.register(defaults: [
             "enabled": true,
             "keepAwake": false,
+            "pauseWhenScreensOffOffline": false,
             "dayStartHour": Self.presetDayStartHour,
             "dayEndHour": Self.presetDayEndHour,
             "acIdleMinutes": Self.presetACIdleMinutes,
@@ -71,6 +78,7 @@ final class Config: ObservableObject {
         // Property observers do not fire during init, so no redundant writes.
         enabled = ud.bool(forKey: "enabled")
         keepAwake = ud.bool(forKey: "keepAwake")
+        pauseWhenScreensOffOffline = ud.bool(forKey: "pauseWhenScreensOffOffline")
         dayStartHour = ud.integer(forKey: "dayStartHour")
         dayEndHour = ud.integer(forKey: "dayEndHour")
         acIdleMinutes = ud.integer(forKey: "acIdleMinutes")
@@ -112,6 +120,19 @@ enum Policy {
             return (onAC ? c.acIdleMinutes : c.batteryIdleMinutes) * 60
         }
         return c.nightIdleMinutes * 60
+    }
+
+    // Keep-awake pause decision (pure, no observers): caffeinate must not run
+    // while the screens are asleep AND the network is unreachable, when the
+    // pause option is on. Any other combination keeps it running, and the
+    // option only ever narrows keep-awake (never enables it on its own).
+    static func shouldRunCaffeinate(keepAwake: Bool,
+                                    pauseWhenScreensOffOffline: Bool,
+                                    screensAsleep: Bool,
+                                    networkUp: Bool) -> Bool {
+        guard keepAwake else { return false }
+        guard pauseWhenScreensOffOffline else { return true }
+        return !(screensAsleep && !networkUp)
     }
 
     static func readCurrentIdleSeconds() -> Int {
@@ -256,6 +277,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var lastWritten = -1
     var tickTimer: Timer?
     var keepAwakeProcess: Process?
+    // State feeding the keep-awake pause decision (screens sleep/wake via
+    // NSWorkspace, network reachability via NWPathMonitor).
+    var screensAsleep = false
+    var networkUp = true
+    var networkMonitor: NWPathMonitor?
+    var workspaceObservers = [NSObjectProtocol]()
     var appearanceObservation: NSKeyValueObservation?
     var cancellables = Set<AnyCancellable>()
 
@@ -293,6 +320,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             [weak self] _, _ in self?.updateIcon()
         }
 
+        observeScreensAndWake()
+
         if CommandLine.arguments.contains("--show-settings") {
             DispatchQueue.main.async { [weak self] in
                 self?.showSettings()
@@ -301,8 +330,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.forEach { center.removeObserver($0) }
+        workspaceObservers.removeAll()
+        networkMonitor?.cancel()
+        networkMonitor = nil
         setKeepAwake(false)
         return .terminateNow
+    }
+
+    // MARK: keep-awake pause (screens sleep/wake + network reachability)
+
+    // Screens asleep/awake and system wake events re-drive the keep-awake
+    // decision. System wake re-syncs without touching the screens flag: in
+    // clamshell (lid closed) the system can wake while the display stays off,
+    // and the screensDidWake notification still arrives for real wakeups.
+    private func observeScreensAndWake() {
+        let center = NSWorkspace.shared.notificationCenter
+        let sleep = center.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.setScreens(asleep: true) }
+        let wake = center.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.setScreens(asleep: false) }
+        // Session wake: fired for this user's session when the system wakes,
+        // so a caffeinate that died during sleep gets respawned on re-sync.
+        let systemWake = center.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.syncKeepAwake() }
+        workspaceObservers = [sleep, wake, systemWake]
+    }
+
+    private func setScreens(asleep: Bool) {
+        guard screensAsleep != asleep else { return }
+        screensAsleep = asleep
+        Policy.debugLog("screens \(asleep ? "asleep" : "awake")")
+        syncKeepAwake()
+    }
+
+    // The path monitor runs only while the pause option is on; off, it is
+    // canceled so the app stays lean.
+    private func updateNetworkMonitor() {
+        if config.pauseWhenScreensOffOffline {
+            guard networkMonitor == nil else { return }
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] path in
+                let up = path.status == .satisfied
+                DispatchQueue.main.async { self?.setNetworkUp(up) }
+            }
+            monitor.start(queue: DispatchQueue(label: "local.lockkeeper.pathmonitor"))
+            networkMonitor = monitor
+            Policy.debugLog("network monitor started")
+        } else {
+            if networkMonitor != nil {
+                networkMonitor?.cancel()
+                networkMonitor = nil
+                Policy.debugLog("network monitor stopped")
+            }
+            // Reset while the monitor is not running: the decision ignores
+            // networkUp when the option is off, so the placeholder is safe.
+            networkUp = true
+        }
+    }
+
+    private func setNetworkUp(_ up: Bool) {
+        guard networkUp != up else { return }
+        networkUp = up
+        Policy.debugLog("network \(up ? "up" : "down")")
+        syncKeepAwake()
     }
 
     // MARK: menu
@@ -476,21 +571,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func syncKeepAwake() {
-        setKeepAwake(config.keepAwake)
+        updateNetworkMonitor()
+        let shouldRun = Policy.shouldRunCaffeinate(
+            keepAwake: config.keepAwake,
+            pauseWhenScreensOffOffline: config.pauseWhenScreensOffOffline,
+            screensAsleep: screensAsleep,
+            networkUp: networkUp)
+        Policy.debugLog("keep-awake decision: keepAwake=\(config.keepAwake) "
+            + "pauseOpt=\(config.pauseWhenScreensOffOffline) "
+            + "screensAsleep=\(screensAsleep) networkUp=\(networkUp) "
+            + "-> \(shouldRun ? "run" : "paused")")
+        setKeepAwake(shouldRun)
     }
 
     func setKeepAwake(_ on: Bool) {
         if on {
-            guard keepAwakeProcess == nil else { return }
+            // A stale handle (caffeinate killed while paused, or it died
+            // during a system sleep) must not block respawning via the
+            // running-check below: drop it and spawn a fresh caffeinate.
+            if let p = keepAwakeProcess {
+                if p.isRunning { return }
+                keepAwakeProcess = nil
+            }
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
             // -i: prevent idle system sleep, -d: prevent display sleep,
             // -w: exit when LockKeeper exits (crash-safe, no orphan process)
             p.arguments = ["-i", "-d", "-w",
                            String(ProcessInfo.processInfo.processIdentifier)]
-            do { try p.run(); keepAwakeProcess = p } catch {}
+            do {
+                try p.run()
+                keepAwakeProcess = p
+                Policy.debugLog("caffeinate spawned (pid \(p.processIdentifier))")
+            } catch {
+                Policy.debugLog("caffeinate spawn failed: \(error)")
+            }
         } else {
-            keepAwakeProcess?.terminate()
+            if let p = keepAwakeProcess {
+                p.terminate()
+                Policy.debugLog("caffeinate terminated (pid \(p.processIdentifier))")
+            }
             keepAwakeProcess = nil
         }
         updateIcon()
@@ -534,6 +654,14 @@ struct SettingsView: View {
 
             Toggle(L10n.t("保持唤醒（防睡眠，同 KYA）", "Keep awake (prevent sleep, like KYA)"),
                    isOn: $c.keepAwake)
+
+            Toggle(L10n.t("息屏且断网时暂停防睡眠",
+                          "Pause keep-awake when display is off and offline"),
+                   isOn: $c.pauseWhenScreensOffOffline)
+            Text(L10n.t("仅当「保持唤醒」开启时生效：息屏且断网时暂停防睡眠进程，让 Mac 正常睡眠；屏幕唤醒或网络恢复后自动继续。",
+                        "Only applies while Keep awake is on: pauses it while the display is asleep and the network is unreachable, so the Mac can actually sleep; resumes when either condition lifts."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
 
             Toggle(L10n.t("登录时启动", "Start at Login"), isOn: $startAtLogin)
                 .onChange(of: startAtLogin) { on in

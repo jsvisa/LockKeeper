@@ -67,6 +67,43 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(Policy.idleSeconds(c, onAC: true, date: date(hour: 23)), 30 * 60)
     }
 
+    // MARK: keep-awake pause decision matrix
+
+    // Option off: keep-awake runs regardless of screens/network state.
+    func testShouldRunCaffeinateWhenPauseOptionOff() {
+        XCTAssertTrue(Policy.shouldRunCaffeinate(keepAwake: true, pauseWhenScreensOffOffline: false,
+                                                 screensAsleep: false, networkUp: true))
+        XCTAssertTrue(Policy.shouldRunCaffeinate(keepAwake: true, pauseWhenScreensOffOffline: false,
+                                                 screensAsleep: false, networkUp: false))
+        XCTAssertTrue(Policy.shouldRunCaffeinate(keepAwake: true, pauseWhenScreensOffOffline: false,
+                                                 screensAsleep: true, networkUp: true))
+        XCTAssertTrue(Policy.shouldRunCaffeinate(keepAwake: true, pauseWhenScreensOffOffline: false,
+                                                 screensAsleep: true, networkUp: false))
+    }
+
+    // Option on: only screens asleep AND network down pauses; every other
+    // combination keeps caffeinate running.
+    func testShouldRunCaffeinateWhenPauseOptionOn() {
+        XCTAssertTrue(Policy.shouldRunCaffeinate(keepAwake: true, pauseWhenScreensOffOffline: true,
+                                                 screensAsleep: false, networkUp: true))
+        XCTAssertTrue(Policy.shouldRunCaffeinate(keepAwake: true, pauseWhenScreensOffOffline: true,
+                                                 screensAsleep: false, networkUp: false))
+        XCTAssertTrue(Policy.shouldRunCaffeinate(keepAwake: true, pauseWhenScreensOffOffline: true,
+                                                 screensAsleep: true, networkUp: true),
+                      "screens off but online: still run")
+        XCTAssertFalse(Policy.shouldRunCaffeinate(keepAwake: true, pauseWhenScreensOffOffline: true,
+                                                  screensAsleep: true, networkUp: false),
+                       "screens off and offline: pause")
+    }
+
+    // The option can only narrow keep-awake, never enable it on its own.
+    func testShouldRunCaffeinateRequiresKeepAwake() {
+        XCTAssertFalse(Policy.shouldRunCaffeinate(keepAwake: false, pauseWhenScreensOffOffline: false,
+                                                  screensAsleep: false, networkUp: true))
+        XCTAssertFalse(Policy.shouldRunCaffeinate(keepAwake: false, pauseWhenScreensOffOffline: true,
+                                                  screensAsleep: true, networkUp: false))
+    }
+
     // MARK: shipped default schedule values
 
     func testPresetDefaultValues() {

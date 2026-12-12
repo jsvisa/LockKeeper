@@ -53,7 +53,6 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 
 - ☕ **Menubar app** (LSUIElement) — a cup-and-padlock icon that fills when keep-awake is on
 - ⏱ **Idle-lock schedule**: separate idle timeouts for day-on-power / day-on-battery / night
-- 📋 **Templates**: ships with a "default template"; tweak any value and it becomes "Custom"
 - 🔋 **Power-aware**: reads the power source every 30 s; switching to battery re-locks within a minute
 - 🌙 **Bilingual**: English and 简体中文, follows the system language
 - 🚀 **Keep awake**: KYA-style toggle backed by `caffeinate -i -d -w <pid>` — crash-safe, no orphan processes
@@ -112,7 +111,7 @@ Every 30 seconds the app computes the desired screen-saver idle timeout from the
 
 | 场景 | 闲置多久锁屏 |
 |---|---|
-| 白天（可自定义时段）· 接电源 | 20 分钟（默认模板，可改） |
+| 白天（可自定义时段）· 接电源 | 20 分钟（默认值，可改） |
 | 白天 · 电池 | 5 分钟 |
 | 夜间 | 10 分钟 |
 | 关闭调度 | 不自动锁屏 |
@@ -132,7 +131,7 @@ cd LockKeeper && ./scripts/build.sh --install
 
 设置里的「登录时启动」开关会安装 launchd agent：开机自启动、崩溃自动重启，正常退出不重启。单测：`swift test`。
 
-手动锁屏 `Ctrl+Cmd+Q` 任何时候都可用；设置里的「模板」可一键恢复默认值。界面中文 / English 跟随系统语言。
+手动锁屏 `Ctrl+Cmd+Q` 任何时候都可用；设置改动立即生效。界面中文 / English 跟随系统语言。
 
 ## License
 

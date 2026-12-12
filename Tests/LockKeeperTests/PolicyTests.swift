@@ -67,9 +67,9 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(Policy.idleSeconds(c, onAC: true, date: date(hour: 23)), 30 * 60)
     }
 
-    // MARK: shipped "default template" values
+    // MARK: shipped default schedule values
 
-    func testPresetTemplateValues() {
+    func testPresetDefaultValues() {
         XCTAssertEqual(Config.presetDayStartHour, 6)
         XCTAssertEqual(Config.presetDayEndHour, 23)
         XCTAssertEqual(Config.presetACIdleMinutes, 20)

@@ -40,7 +40,8 @@ enum L10n {
 final class Config: ObservableObject {
     static let shared = Config()
 
-    // The built-in template ("default template"): owner's standard schedule.
+    // First-run defaults: owner's standard schedule. Steppers edit the
+    // schedule values directly; there is no separate template concept.
     static let presetDayStartHour = 6
     static let presetDayEndHour = 23
     static let presetACIdleMinutes = 20
@@ -76,11 +77,6 @@ final class Config: ObservableObject {
         batteryIdleMinutes = ud.integer(forKey: "batteryIdleMinutes")
         nightIdleMinutes = ud.integer(forKey: "nightIdleMinutes")
     }
-}
-
-enum TemplateChoice: Hashable {
-    case standard
-    case custom
 }
 
 // MARK: - Policy (pure logic + shell helpers)
@@ -507,42 +503,8 @@ struct SettingsView: View {
     @ObservedObject var c = Config.shared
     @State private var startAtLogin = LoginItem.isEnabled()
 
-    private var isStandardPreset: Bool {
-        c.dayStartHour == Config.presetDayStartHour &&
-        c.dayEndHour == Config.presetDayEndHour &&
-        c.acIdleMinutes == Config.presetACIdleMinutes &&
-        c.batteryIdleMinutes == Config.presetBatteryIdleMinutes &&
-        c.nightIdleMinutes == Config.presetNightIdleMinutes
-    }
-
-    private var templateBinding: Binding<TemplateChoice> {
-        Binding(
-            get: { isStandardPreset ? .standard : .custom },
-            set: { choice in
-                if choice == .standard {
-                    c.dayStartHour = Config.presetDayStartHour
-                    c.dayEndHour = Config.presetDayEndHour
-                    c.acIdleMinutes = Config.presetACIdleMinutes
-                    c.batteryIdleMinutes = Config.presetBatteryIdleMinutes
-                    c.nightIdleMinutes = Config.presetNightIdleMinutes
-                }
-            })
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(L10n.t("模板", "Template"))
-                Spacer(minLength: 0)
-                Picker(selection: templateBinding) {
-                    Text(L10n.t("默认模板", "Default")).tag(TemplateChoice.standard)
-                    Text(L10n.t("自定义", "Custom")).tag(TemplateChoice.custom)
-                } label: {}
-                .pickerStyle(.segmented)
-                .frame(width: 180)
-                .labelsHidden()
-            }
-
             Toggle(L10n.t("启用自动锁屏调度", "Enable auto-lock schedule"), isOn: $c.enabled)
 
             Text(L10n.t("时段（其余时间算夜间）", "Active hours (outside = night)"))

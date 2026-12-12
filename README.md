@@ -66,7 +66,7 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 brew install --cask jsvisa/tap/lockkeeper
 ```
 
-Or grab a prebuilt app zip from the [latest release](https://github.com/jsvisa/LockKeeper/releases/latest). The builds are ad-hoc signed (no Apple Developer ID), so the first launch needs a right-click → **Open**, or clear quarantine with `xattr -d com.apple.quarantine /Applications/LockKeeper.app`.
+The cask downloads a checksum-verified prebuilt zip (mirrored in [jsvisa/homebrew-tap](https://github.com/jsvisa/homebrew-tap/tree/main/dist)). The builds are ad-hoc signed (no Apple Developer ID), so the first launch needs a right-click → **Open**, or clear quarantine with `xattr -d com.apple.quarantine /Applications/LockKeeper.app`.
 
 ## Build & install
 

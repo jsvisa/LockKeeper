@@ -1,0 +1,485 @@
+// main.swift — LockKeeper
+// Menubar tool: schedules the screensaver idle-lock policy and offers a
+// keep-awake toggle (KYA-style).
+//
+// Policy:
+//   daytime (dayStartHour ..< dayEndHour) on AC     -> lock after acIdleMinutes
+//   daytime on battery                              -> lock after batteryIdleMinutes
+//   otherwise (night)                               -> lock after nightIdleMinutes
+//   scheduling disabled                             -> never auto-lock (idleTime 0)
+//
+// It writes com.apple.screensaver idleTime (per-host) every 30 s when the
+// desired value changes, so no separate launchd enforcer is needed.
+//
+// UI strings are bilingual (zh / en), following the system language.
+// Launch with --show-settings to open the settings window at startup
+// (used for UI verification).
+
+import AppKit
+import SwiftUI
+import Combine
+
+// MARK: - Localization (zh / en, follows system language)
+
+enum L10n {
+    static let isZh: Bool = {
+        for lang in Locale.preferredLanguages {
+            if lang.hasPrefix("zh") { return true }
+            if lang.hasPrefix("en") { return false }
+        }
+        return false
+    }()
+
+    static func t(_ zh: String, _ en: String) -> String {
+        isZh ? zh : en
+    }
+}
+
+// MARK: - Config (persisted in the com.lockkeeper defaults domain)
+
+final class Config: ObservableObject {
+    static let shared = Config()
+
+    // The built-in template ("default template"): owner's standard schedule.
+    static let presetDayStartHour = 6
+    static let presetDayEndHour = 23
+    static let presetACIdleMinutes = 20
+    static let presetBatteryIdleMinutes = 5
+    static let presetNightIdleMinutes = 10
+
+    @Published var enabled: Bool { didSet { ud.set(enabled, forKey: "enabled") } }
+    @Published var keepAwake: Bool { didSet { ud.set(keepAwake, forKey: "keepAwake") } }
+    @Published var dayStartHour: Int { didSet { ud.set(dayStartHour, forKey: "dayStartHour") } }
+    @Published var dayEndHour: Int { didSet { ud.set(dayEndHour, forKey: "dayEndHour") } }
+    @Published var acIdleMinutes: Int { didSet { ud.set(acIdleMinutes, forKey: "acIdleMinutes") } }
+    @Published var batteryIdleMinutes: Int { didSet { ud.set(batteryIdleMinutes, forKey: "batteryIdleMinutes") } }
+    @Published var nightIdleMinutes: Int { didSet { ud.set(nightIdleMinutes, forKey: "nightIdleMinutes") } }
+
+    private let ud = UserDefaults.standard
+
+    private init() {
+        ud.register(defaults: [
+            "enabled": true,
+            "keepAwake": false,
+            "dayStartHour": Self.presetDayStartHour,
+            "dayEndHour": Self.presetDayEndHour,
+            "acIdleMinutes": Self.presetACIdleMinutes,
+            "batteryIdleMinutes": Self.presetBatteryIdleMinutes,
+            "nightIdleMinutes": Self.presetNightIdleMinutes,
+        ])
+        // Property observers do not fire during init, so no redundant writes.
+        enabled = ud.bool(forKey: "enabled")
+        keepAwake = ud.bool(forKey: "keepAwake")
+        dayStartHour = ud.integer(forKey: "dayStartHour")
+        dayEndHour = ud.integer(forKey: "dayEndHour")
+        acIdleMinutes = ud.integer(forKey: "acIdleMinutes")
+        batteryIdleMinutes = ud.integer(forKey: "batteryIdleMinutes")
+        nightIdleMinutes = ud.integer(forKey: "nightIdleMinutes")
+    }
+}
+
+enum TemplateChoice: Hashable {
+    case standard
+    case custom
+}
+
+// MARK: - Policy (pure logic + shell helpers)
+
+enum Policy {
+    static func isDaytime(_ c: Config, date: Date = Date()) -> Bool {
+        let h = Calendar.current.component(.hour, from: date)
+        let s = c.dayStartHour, e = c.dayEndHour
+        // Supports a wrapped window (start > end), e.g. 22:00-06:00.
+        return s <= e ? (h >= s && h < e) : (h >= s || h < e)
+    }
+
+    // pmset moved from /usr/sbin to /usr/bin on newer macOS; resolve once.
+    private static let pmsetPath: String? = ["/usr/bin/pmset", "/usr/sbin/pmset"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+
+    static func onAC() -> Bool {
+        guard let path = pmsetPath else {
+            debugLog("no usable pmset binary found")
+            return false
+        }
+        return runCmd(path, ["-g", "batt"]).contains("AC Power")
+    }
+
+    static func idleSeconds(_ c: Config) -> Int {
+        guard c.enabled else { return 0 }
+        if isDaytime(c) {
+            return (onAC() ? c.acIdleMinutes : c.batteryIdleMinutes) * 60
+        }
+        return c.nightIdleMinutes * 60
+    }
+
+    static func readCurrentIdleSeconds() -> Int {
+        let s = runCmd("/usr/bin/defaults",
+                       ["-currentHost", "read", "com.apple.screensaver", "idleTime"])
+        guard let v = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) else { return -1 }
+        return v
+    }
+
+    @discardableResult
+    static func writeIdleSeconds(_ sec: Int) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+        p.arguments = ["-currentHost", "write", "com.apple.screensaver",
+                       "idleTime", "-int", String(sec)]
+        p.standardOutput = Pipe()
+        p.standardError = Pipe()
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+
+    private static func runCmd(_ path: String, _ args: [String]) -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = Pipe()
+        do {
+            try p.run()
+        } catch {
+            Self.debugLog("runCmd(\(path)) failed: \(error)")
+            return ""
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let out = String(data: data, encoding: .utf8) ?? ""
+        if p.terminationStatus != 0 {
+            Self.debugLog("runCmd(\(path)) exit=\(p.terminationStatus)")
+        }
+        return out
+    }
+
+    static func debugLog(_ s: String) {
+        let line = "\(Date()) \(s)\n"
+        guard let d = line.data(using: .utf8) else { return }
+        let path = "/tmp/lockkeeper.log"
+        if let fh = FileHandle(forWritingAtPath: path) {
+            defer { try? fh.close() }
+            fh.seekToEndOfFile()
+            fh.write(d)
+        } else {
+            try? d.write(to: URL(fileURLWithPath: path))
+        }
+    }
+}
+
+// MARK: - App delegate
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+    static var shared: AppDelegate?
+    let config = Config.shared
+
+    var statusItem: NSStatusItem?
+    let menu = NSMenu()
+    var statusLine: NSMenuItem?
+    var scheduleToggleItem: NSMenuItem?
+    var keepAwakeItem: NSMenuItem?
+    var settingsWindow: NSWindow?
+    var lastWritten = -1
+    var tickTimer: Timer?
+    var keepAwakeProcess: Process?
+    var cancellables = Set<AnyCancellable>()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AppDelegate.shared = self
+        menu.delegate = self
+        rebuildMenu()
+
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.menu = menu
+        item.button?.toolTip = "LockKeeper"
+        statusItem = item
+        updateIcon()
+
+        lastWritten = Policy.readCurrentIdleSeconds()
+        applyPolicy()
+        syncKeepAwake()
+
+        tickTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.applyPolicy()
+        }
+
+        // Settings changes converge onto the system within ~250 ms.
+        config.objectWillChange
+            .debounce(for: .milliseconds(250), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncKeepAwake()
+                self?.applyPolicy()
+            }
+            .store(in: &cancellables)
+
+        if CommandLine.arguments.contains("--show-settings") {
+            DispatchQueue.main.async { [weak self] in
+                self?.showSettings()
+            }
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        setKeepAwake(false)
+        return .terminateNow
+    }
+
+    // MARK: menu
+
+    func rebuildMenu() {
+        menu.removeAllItems()
+
+        let line = NSMenuItem(title: statusText(), action: nil, keyEquivalent: "")
+        line.isEnabled = false
+        statusLine = line
+        menu.addItem(line)
+
+        let schedule = NSMenuItem(
+            title: L10n.t("启用自动锁屏调度", "Enable auto-lock schedule"),
+            action: #selector(toggleSchedule), keyEquivalent: "")
+        schedule.target = self
+        schedule.state = config.enabled ? .on : .off
+        scheduleToggleItem = schedule
+        menu.addItem(schedule)
+
+        menu.addItem(.separator())
+
+        let awake = NSMenuItem(
+            title: L10n.t("保持唤醒（防睡眠）", "Keep awake (prevent sleep)"),
+            action: #selector(toggleKeepAwake), keyEquivalent: "")
+        awake.target = self
+        awake.state = config.keepAwake ? .on : .off
+        keepAwakeItem = awake
+        menu.addItem(awake)
+
+        menu.addItem(.separator())
+
+        let settings = NSMenuItem(
+            title: L10n.t("设置…", "Settings…"),
+            action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
+
+        menu.addItem(NSMenuItem(
+            title: L10n.t("退出 LockKeeper", "Quit LockKeeper"),
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"))
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        statusLine?.title = statusText()
+        scheduleToggleItem?.state = config.enabled ? .on : .off
+        keepAwakeItem?.state = config.keepAwake ? .on : .off
+        updateIcon()
+    }
+
+    func statusText() -> String {
+        let mins = Policy.idleSeconds(config) / 60
+        guard config.enabled else {
+            return L10n.t("调度已暂停：不会自动锁屏", "Scheduling paused: no auto-lock")
+        }
+        if Policy.isDaytime(config) {
+            let pw = Policy.onAC() ? L10n.t("电源", "AC") : L10n.t("电池", "Battery")
+            return L10n.t("白天 · \(pw) → 闲置 \(mins) 分钟后锁屏",
+                          "Day · \(pw) → lock after \(mins) min idle")
+        }
+        return L10n.t("夜间 → 闲置 \(mins) 分钟后锁屏",
+                      "Night → lock after \(mins) min idle")
+    }
+
+    func updateIcon() {
+        let name = config.keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer"
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: "LockKeeper")?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        statusItem?.button?.image = img
+    }
+
+    // MARK: actions
+
+    @objc func toggleSchedule() {
+        config.enabled.toggle()
+    }
+
+    @objc func toggleKeepAwake() {
+        config.keepAwake.toggle()
+    }
+
+    @objc func showSettings() {
+        if let w = settingsWindow {
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 100),
+                         styleMask: [.titled, .closable],
+                         backing: .buffered,
+                         defer: false)
+        w.title = L10n.t("LockKeeper 设置", "LockKeeper Settings")
+        w.isReleasedWhenClosed = false
+        let host = NSHostingController(rootView: SettingsView())
+        host.sizingOptions = .preferredContentSize
+        w.contentViewController = host
+        w.delegate = self
+        w.center()
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow = w
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        settingsWindow = nil
+    }
+
+    // MARK: enforcement
+
+    func applyPolicy() {
+        let desired = Policy.idleSeconds(config)
+        if desired != lastWritten {
+            let ok = Policy.writeIdleSeconds(desired)
+            Policy.debugLog("write idleTime \(lastWritten) -> \(desired): \(ok ? "ok" : "FAILED")")
+            if ok { lastWritten = desired }
+        }
+    }
+
+    func syncKeepAwake() {
+        setKeepAwake(config.keepAwake)
+    }
+
+    func setKeepAwake(_ on: Bool) {
+        if on {
+            guard keepAwakeProcess == nil else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+            // -i: prevent idle system sleep, -d: prevent display sleep,
+            // -w: exit when LockKeeper exits (crash-safe, no orphan process)
+            p.arguments = ["-i", "-d", "-w",
+                           String(ProcessInfo.processInfo.processIdentifier)]
+            do { try p.run(); keepAwakeProcess = p } catch {}
+        } else {
+            keepAwakeProcess?.terminate()
+            keepAwakeProcess = nil
+        }
+        updateIcon()
+    }
+}
+
+// MARK: - Settings window (SwiftUI)
+
+struct SettingsView: View {
+    @ObservedObject var c = Config.shared
+
+    private var isStandardPreset: Bool {
+        c.dayStartHour == Config.presetDayStartHour &&
+        c.dayEndHour == Config.presetDayEndHour &&
+        c.acIdleMinutes == Config.presetACIdleMinutes &&
+        c.batteryIdleMinutes == Config.presetBatteryIdleMinutes &&
+        c.nightIdleMinutes == Config.presetNightIdleMinutes
+    }
+
+    private var templateBinding: Binding<TemplateChoice> {
+        Binding(
+            get: { isStandardPreset ? .standard : .custom },
+            set: { choice in
+                if choice == .standard {
+                    c.dayStartHour = Config.presetDayStartHour
+                    c.dayEndHour = Config.presetDayEndHour
+                    c.acIdleMinutes = Config.presetACIdleMinutes
+                    c.batteryIdleMinutes = Config.presetBatteryIdleMinutes
+                    c.nightIdleMinutes = Config.presetNightIdleMinutes
+                }
+            })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(L10n.t("模板", "Template"))
+                Spacer(minLength: 0)
+                Picker(selection: templateBinding) {
+                    Text(L10n.t("默认模板", "Default")).tag(TemplateChoice.standard)
+                    Text(L10n.t("自定义", "Custom")).tag(TemplateChoice.custom)
+                } label: {}
+                .pickerStyle(.segmented)
+                .frame(width: 180)
+                .labelsHidden()
+            }
+
+            Toggle(L10n.t("启用自动锁屏调度", "Enable auto-lock schedule"), isOn: $c.enabled)
+
+            Text(L10n.t("时段（其余时间算夜间）", "Active hours (outside = night)"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            row(L10n.t("白天开始", "Day starts")) {
+                hourStepper(value: $c.dayStartHour)
+            }
+            row(L10n.t("白天结束", "Day ends")) {
+                hourStepper(value: $c.dayEndHour)
+            }
+
+            Text(L10n.t("闲置多久后锁屏", "Lock after idle for"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            row(L10n.t("白天 · 接电源", "Day · on power")) {
+                minuteStepper(value: $c.acIdleMinutes)
+            }
+            row(L10n.t("白天 · 电池", "Day · on battery")) {
+                minuteStepper(value: $c.batteryIdleMinutes)
+            }
+            row(L10n.t("夜间", "Night")) {
+                minuteStepper(value: $c.nightIdleMinutes)
+            }
+
+            Divider()
+
+            Toggle(L10n.t("保持唤醒（防睡眠，同 KYA）", "Keep awake (prevent sleep, like KYA)"),
+                   isOn: $c.keepAwake)
+
+            Text(L10n.t("手动锁屏 Ctrl+Cmd+Q 任何时候都可用。改动立即生效。",
+                        "Manual lock with Ctrl+Cmd+Q works anytime. Changes apply immediately."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(width: 420, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func row<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .frame(width: 160, alignment: .leading)
+            Spacer(minLength: 0)
+            content()
+        }
+    }
+
+    private func hourStepper(value: Binding<Int>) -> some View {
+        Stepper(value: value, in: 0...23) {
+            Text(verbatim: String(format: "%d:00", value.wrappedValue))
+                .frame(width: 64, alignment: .trailing)
+                .monospacedDigit()
+        }
+    }
+
+    private func minuteStepper(value: Binding<Int>) -> some View {
+        Stepper(value: value, in: 1...180) {
+            Text(L10n.t("\(value.wrappedValue) 分钟", "\(value.wrappedValue) min"))
+                .frame(width: 84, alignment: .trailing)
+                .monospacedDigit()
+        }
+    }
+}
+
+// MARK: - entry point
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+if CommandLine.arguments.contains("--show-settings") {
+    DispatchQueue.main.async { delegate.showSettings() }
+}
+app.run()

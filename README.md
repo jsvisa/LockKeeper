@@ -1,0 +1,114 @@
+<div align="center">
+
+<img src="docs/icon.png" width="160" alt="LockKeeper icon">
+
+# LockKeeper
+
+**A native macOS menubar app that schedules *when your Mac locks* — by time of day and power source — with a built-in keep-awake toggle.**
+
+[![macOS 12+](https://img.shields.io/badge/macOS-12%2B-black)](#) [![Swift](https://img.shields.io/badge/Swift-single%20file-orange)](#) [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+
+[中文说明](#中文说明) · [Screenshots](#screenshots) · [Why not KeepingYouAwake?](#why-not-keepingyouawake)
+
+</div>
+
+---
+
+## Screenshots
+
+| 中文 | English |
+|---|---|
+| ![settings zh](docs/screenshots/settings-zh.png) | ![settings en](docs/screenshots/settings-en.png) |
+
+## Why not KeepingYouAwake?
+
+[KeepingYouAwake](https://github.com/newmarcel/KeepingYouAwake) (and Caffeine, and plain `caffeinate`) solve a **different problem**: they create an `IOPMAssertion` that prevents your Mac from going to *sleep*. That's all they do.
+
+But the lock screen is **not** caused by sleep. On stock macOS the chain that actually locks your screen is:
+
+```text
+idle → screen saver starts → "Require password" policy (immediate) → locked
+```
+
+Sleep-prevention assertions never touch the screen saver, which is why a running KeepingYouAwake still ends with a locked screen. LockKeeper schedules the **lock itself** — the screen saver idle timer — and layers the keep-awake function on top, so one menubar app does both:
+
+| | KeepingYouAwake | LockKeeper |
+|---|---|---|
+| Prevent system / display sleep | ✓ | ✓ built-in toggle |
+| Schedule when the screen **locks** by time of day | ✗ | ✓ |
+| Different idle time on battery vs. power | ✗ | ✓ |
+| Pause auto-lock entirely | ✗ | ✓ |
+| Native, single-file, no update framework | ✓ | ✓ (~600 lines of Swift) |
+
+Typical rules people use LockKeeper for:
+
+- **On power during the day**: lock after 20 minutes of inactivity
+- **On battery during the day**: lock after 5 minutes (save power, stay safe)
+- **At night**: lock after 10 minutes
+- **Pause**: never auto-lock (manual `⌃⌘Q` still works)
+
+KeepingYouAwake is great software — LockKeeper simply covers the part it doesn't: *the lock schedule*.
+
+## Features
+
+- ☕ **Menubar app** (LSUIElement) — a cup icon that fills when keep-awake is on
+- ⏱ **Idle-lock schedule**: separate idle timeouts for day-on-power / day-on-battery / night
+- 📋 **Templates**: ships with a "default template"; tweak any value and it becomes "Custom"
+- 🔋 **Power-aware**: reads the power source every 30 s; switching to battery re-locks within a minute
+- 🌙 **Bilingual**: English and 简体中文, follows the system language
+- 🚀 **Keep awake**: KYA-style toggle backed by `caffeinate -i -d -w <pid>` — crash-safe, no orphan processes
+- 🪶 **Featherweight**: one Swift file, no Sparkle, no dependencies, no admin rights, ~20 MB idle
+
+## Build & install
+
+Requires macOS 12+ and Xcode command line tools (`xcode-select --install`).
+
+```sh
+git clone https://github.com/jsvisa/LockKeeper.git
+cd LockKeeper
+./scripts/build.sh --install
+```
+
+That builds, ad-hoc signs, installs to `~/Applications`, and launches the app. The icon is reproducible from source (`swift scripts/make_icon.swift`).
+
+### Run at login
+
+LockKeeper doesn't register itself anywhere. Add it once to **System Settings → General → Login Items**, or install the optional launchd agent so crashes auto-restart it (a normal quit stays quit):
+
+```sh
+cp scripts/local.lockkeeper.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.lockkeeper.plist
+```
+
+## How it works
+
+Every 30 seconds the app computes the desired screen-saver idle timeout from the current time window and power source, and writes it with
+`defaults -currentHost write com.apple.screensaver idleTime` — only when the value actually changes. The settings live in the `com.lockkeeper` defaults domain.
+
+> ⚠️ macOS note: on recent macOS releases `pmset` moved from `/usr/sbin` to `/usr/bin`; LockKeeper resolves the binary at startup, so both layouts work.
+
+## 中文说明
+
+**LockKeeper** 是一个原生 macOS 菜单栏小工具：**按时间段和电源状态调度「何时锁屏」**，并内置 KYA 式「保持唤醒」开关。
+
+为什么不用 KeepingYouAwake？KYA / Caffeine / `caffeinate` 只阻止**系统睡眠**，而锁屏的真正触发链路是「闲置 → screensaver 启动 → 立即要求密码」，防睡眠根本拦不住 screensaver——这就是「开着 KYA 还是会锁屏」的原因。LockKeeper 直接调度 screensaver 的闲置计时器：
+
+| 场景 | 闲置多久锁屏 |
+|---|---|
+| 白天（可自定义时段）· 接电源 | 20 分钟（默认模板，可改） |
+| 白天 · 电池 | 5 分钟 |
+| 夜间 | 10 分钟 |
+| 关闭调度 | 不自动锁屏 |
+
+构建与安装：
+
+```sh
+git clone https://github.com/jsvisa/LockKeeper.git
+cd LockKeeper && ./scripts/build.sh --install
+```
+
+手动锁屏 `Ctrl+Cmd+Q` 任何时候都可用；设置里的「模板」可一键恢复默认值。界面中文 / English 跟随系统语言。
+
+## License
+
+[MIT](LICENSE)

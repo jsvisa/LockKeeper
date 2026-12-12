@@ -1,318 +1,617 @@
 // make_icon.swift — renders all LockKeeper artwork from source.
 //
 // Outputs (into the directory given as argv[1], default "Resources"):
-//   icon-1024.png          app icon (1024x1024 design, rendered @2x)
-//   menubar-icon.png       menu bar template glyph, outline style (36px = 18pt @2x)
-//   menubar-icon-fill.png  menu bar template glyph, filled style (36px = 18pt @2x)
+//   icon-1024.png                    app icon (1024x1024 px, macOS squircle grid)
+//   AppIcon.icns                     multi-resolution macOS icon bundle (via iconutil)
+//   menubar-icon.png                 outline glyph, dark menu bar (36px = 18pt @2x)
+//   menubar-icon-fill.png            filled glyph (keep-awake on), dark bar
+//   menubar-icon-off.png             slashed outline (schedule off), dark bar
+//   menubar-icon-fill-off.png        slashed filled (schedule off + keep-awake), dark bar
+//   menubar-icon*-light.png          matching four glyphs for light menu bars
 //
-// The design is a display/monitor with a padlock on its screen — "lock
-// screen", not "password". The menu bar glyphs share the app icon's design
-// language; the fill variant (keep-awake on) fills the screen and knocks the
-// padlock out as a silhouette.
-// Pass --preview to also write 512px previews next to the outputs.
+// Design language ("ChronoLock"): a circular chronometer padlock uniting a
+// closed machined shackle (lock) with a watch dial set to 12:00-4:00 (the
+// 20-minute default auto-lock countdown). Midnight Sapphire, Satin Titanium,
+// and Glacier Cyan across both the 1024 px app icon and the 18 pt menu bar
+// glyphs.
+//
+// Pass --preview to also write preview-*.png files next to the outputs.
 
 import AppKit
+import CoreGraphics
 
 let outDir = CommandLine.arguments.count > 1 && !CommandLine.arguments[1].hasPrefix("-")
     ? CommandLine.arguments[1] : "Resources"
 let preview = CommandLine.arguments.contains("--preview")
 
-func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
-    NSColor(calibratedRed: CGFloat((hex >> 16) & 0xFF) / 255,
-            green: CGFloat((hex >> 8) & 0xFF) / 255,
-            blue: CGFloat(hex & 0xFF) / 255,
+try! FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+
+func rgba(_ hex: UInt32, _ alpha: CGFloat = 1.0) -> CGColor {
+    CGColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
             alpha: alpha)
 }
 
-// --- palette ---
-let navyTop = color(0x3946B0)
-let navyBottom = color(0x10163F)
-let white = color(0xF7F9FF)
-let gold = color(0xFFC53D)
-let goldDark = color(0xE8AC1F)
-let keyhole = color(0x142060)
+// MARK: - Shared Palette (Midnight Sapphire · Satin Titanium · Glacier Cyan)
 
-// App icon geometry, in a 1024x1024 design space, y-up.
+enum Palette {
+    // Menu bar glyphs — dark appearance (e.g. #4A5068 slate, #1E222B dark)
+    static let darkNeutral      = rgba(0xF5F7FB)
+    static let darkAccent       = rgba(0x38D0FF)
+    static let darkAccentOff    = rgba(0x7AD9F7, 0.74)
+    static let darkNeutralOffA: CGFloat = 0.62
+    static let darkSlash        = rgba(0xF5F7FB, 0.96)
+
+    // Menu bar glyphs — light appearance (e.g. #E8EAF2, #F8F9FC)
+    static let lightNeutral     = rgba(0x1C2433)
+    static let lightAccent      = rgba(0x0277C2)
+    static let lightAccentOff   = rgba(0x0277C2, 0.58)
+    static let lightNeutralOffA: CGFloat = 0.54
+    static let lightSlash       = rgba(0x1C2433, 0.96)
+
+    // App icon surfaces & highlights
+    static let bgTop     = rgba(0x233E6B)
+    static let bgMid     = rgba(0x122342)
+    static let bgBot     = rgba(0x081224)
+    static let faceTop   = rgba(0x152D50)
+    static let faceBot   = rgba(0x081326)
+    static let glow      = rgba(0x38BDF8, 0.36)
+    static let accentHi  = rgba(0xC8ECFF)
+    static let accentMid = rgba(0x38D0FF)
+    static let accentLo  = rgba(0x0284C7)
+}
+
+// MARK: - App Icon Geometry (1024x1024 canvas, y-up, macOS squircle grid)
+
 enum Design {
-    static let screenRect = NSRect(x: 232, y: 386, width: 560, height: 352)
-    static let screenRadius: CGFloat = 60
-    static let neckRect = NSRect(x: 462, y: 318, width: 100, height: 68)
-    static let baseRect = NSRect(x: 380, y: 286, width: 264, height: 32)
-    static let baseRadius: CGFloat = 16
-    static let lockBodyRect = NSRect(x: 452, y: 486, width: 120, height: 110)
-    static let lockRadius: CGFloat = 24
-    static let shackleCenter = NSPoint(x: 512, y: 596)
-    static let shackleRadius: CGFloat = 40
-    static let shackleStroke: CGFloat = 24
-    static let keyholeCenter = NSPoint(x: 512, y: 556)
-    static let keyholeRadius: CGFloat = 17
-    static let keyholeStem = NSRect(x: 505, y: 510, width: 14, height: 30)
+    static let canvas: CGFloat = 1024
+    static let squircleRect = CGRect(x: 100, y: 100, width: 824, height: 824)
+    static let squircleExponent: CGFloat = 4.6
+
+    static let dialCenter = CGPoint(x: 512, y: 424)
+    static let dialRadius: CGFloat = 238
+    static let bezelWidth: CGFloat = 38
+    static let faceRadius: CGFloat = dialRadius - bezelWidth
+
+    static let shackleRadius: CGFloat = 112
+    static let shackleArcY: CGFloat = 688
+    static let shackleStroke: CGFloat = 54
+
+    // 12:00 -> 4:00 (120 deg clockwise = 20-minute default AC idle timeout)
+    static let scheduleEndAngle: CGFloat = -.pi / 6.0
+    static let arcTrackRadius: CGFloat = faceRadius - 42
 }
 
-// Menu bar glyph geometry. Proportionally thicker strokes so the design
-// stays readable at 18 pt. All shapes are even-odd filled paths (no
-// compositing tricks).
+// MARK: - Menu Bar Glyph Geometry (canonical 36x36 px = 18pt @2x, y-up)
+// Designed directly on the 36px pixel grid so the vertical 12:00 hand and
+// symmetric shackle uprights snap cleanly to integer pixel columns.
+
 enum Glyph {
-    static let screenRect = NSRect(x: 230, y: 330, width: 564, height: 340)
-    static let screenRadius: CGFloat = 64
-    static let screenStroke: CGFloat = 56
-    static let neckRect = NSRect(x: 462, y: 262, width: 100, height: 68)
-    static let baseRect = NSRect(x: 380, y: 230, width: 264, height: 32)
-    static let baseRadius: CGFloat = 16
-    static let lockBodyRect = NSRect(x: 417, y: 425, width: 190, height: 135)
-    static let lockRadius: CGFloat = 28
-    static let shackleCenter = NSPoint(x: 512, y: 560)
-    static let shackleRadius: CGFloat = 50
-    static let shackleStroke: CGFloat = 36
-    static let keyholeCenter = NSPoint(x: 512, y: 500)
-    static let keyholeRadius: CGFloat = 18
-    static let keyholeStem = NSRect(x: 503, y: 452, width: 18, height: 48)
-    // Bounding box of the content above; the glyph is fitted and centered.
-    static let contentBounds = NSRect(x: 230, y: 230, width: 564, height: 398)
-    // Diagonal slash drawn across the glyph when scheduling is disabled
-    // (macOS-style "off" mark; spans the whole tile).
-    static let slashFrom = NSPoint(x: 268, y: 264)
-    static let slashTo = NSPoint(x: 756, y: 596)
-    static let slashStroke: CGFloat = 42
+    static let grid: CGFloat = 36.0
+    static let cx: CGFloat = 18.0
+    static let dialY: CGFloat = 14.6
+    static let dialRadius: CGFloat = 11.2
+    static let ringStroke: CGFloat = 2.5
+
+    static let shackleRadius: CGFloat = 5.0
+    static let shackleStroke: CGFloat = 2.4
+    static let shackleArcY: CGFloat = 26.9
+
+    static let handAngle: CGFloat = -.pi / 6.0 // 4:00 (matches Design)
+    static let outlineHandTop: CGFloat = 5.0
+    static let outlineHandSide: CGFloat = 4.6
+    static let outlineHandStroke: CGFloat = 2.15
+
+    static let fillHandTop: CGFloat = 5.8
+    static let fillHandSide: CGFloat = 5.4
+    static let fillHandStroke: CGFloat = 2.3
+
+    // macOS SF-Symbols style 45-degree top-left to bottom-right off slash
+    static let slashFrom = CGPoint(x: 5.4, y: 31.4)
+    static let slashTo = CGPoint(x: 30.6, y: 6.2)
+    static let slashStroke: CGFloat = 2.2
+    static let slashMoatWidth: CGFloat = 4.4
 }
 
-// MARK: - app icon
+// MARK: - CoreGraphics helpers
 
-func renderAppIcon() -> NSImage {
-    let size: CGFloat = 1024
-    let image = NSImage(size: NSSize(width: size, height: size))
-    image.lockFocusFlipped(false)
-
-    // Background: rounded square with a vertical gradient.
-    let bgRect = NSRect(x: 0, y: 0, width: size, height: size)
-    let bg = NSBezierPath(roundedRect: bgRect, xRadius: 224, yRadius: 224)
-    bg.addClip()
-    NSGradient(starting: navyTop, ending: navyBottom)!.draw(in: bg, angle: -90)
-
-    // Display: filled screen, neck, base.
-    white.setFill()
-    NSBezierPath(roundedRect: Design.screenRect,
-                 xRadius: Design.screenRadius, yRadius: Design.screenRadius).fill()
-    NSBezierPath(rect: Design.neckRect).fill()
-    NSBezierPath(roundedRect: Design.baseRect,
-                 xRadius: Design.baseRadius, yRadius: Design.baseRadius).fill()
-
-    // Padlock on the screen (gold), keyhole punched to the screen colour.
-    let shackle = NSBezierPath()
-    shackle.lineWidth = Design.shackleStroke
-    shackle.lineCapStyle = .round
-    goldDark.setStroke()
-    shackle.appendArc(withCenter: Design.shackleCenter, radius: Design.shackleRadius,
-                      startAngle: 0, endAngle: 180, clockwise: false)
-    shackle.stroke()
-
-    let lockBody = NSBezierPath(roundedRect: Design.lockBodyRect,
-                                xRadius: Design.lockRadius, yRadius: Design.lockRadius)
-    gold.setFill()
-    lockBody.fill()
-
-    keyhole.setFill()
-    let hole = NSBezierPath()
-    hole.appendOval(in: NSRect(x: Design.keyholeCenter.x - Design.keyholeRadius,
-                               y: Design.keyholeCenter.y - Design.keyholeRadius,
-                               width: Design.keyholeRadius * 2, height: Design.keyholeRadius * 2))
-    hole.appendRect(Design.keyholeStem)
-    hole.fill()
-
-    image.unlockFocus()
-    return image
-}
-
-// MARK: - menu bar glyphs (template images: black shapes, alpha carries the shape)
-
-func renderGlyphRep(filled: Bool, disabled: Bool = false,
-                    pixels: Int, previewBackground: NSColor? = nil,
-                    neutral: NSColor = .black, accent: NSColor = .black) -> NSBitmapImageRep {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
-                               bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-                               isPlanar: false, colorSpaceName: .calibratedRGB,
-                               bytesPerRow: 0, bitsPerPixel: 0)!
-    rep.size = NSSize(width: pixels / 2, height: pixels / 2) // 2x density
+func makeBitmap(pixelsWide: Int, pixelsHigh: Int, pointSize: NSSize? = nil,
+                draw: (CGContext) -> Void) -> NSBitmapImageRep {
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: pixelsWide,
+        pixelsHigh: pixelsHigh,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .calibratedRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )!
+    // Keep 1:1 pixel coordinates while drawing; apply logical @2x pointSize afterwards
+    // so NSGraphicsContext does not inject an extra backing scale transform.
+    rep.size = NSSize(width: pixelsWide, height: pixelsHigh)
     NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-
-    // Previews get an opaque backdrop; the shipped files stay transparent
-    // (template images carry their shape in the alpha channel only).
-    if let bg = previewBackground {
-        bg.setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: 0, width: pixels / 2, height: pixels / 2)).fill()
-    }
-
-    // Fit Glyph.contentBounds into 90% of the tile's point size, centered.
-    // At the shipped 18 pt tile this renders the content at ~16 pt.
-    let tilePt = CGFloat(pixels) / 2
-    let s = min(tilePt * 0.9 / Glyph.contentBounds.width,
-                tilePt * 0.9 / Glyph.contentBounds.height)
-    let half = tilePt / 2 // point-space center (9 pt at 36 px)
-    let t = NSAffineTransform()
-    t.translateX(by: half, yBy: half)
-    t.scale(by: s)
-    t.translateX(by: -Glyph.contentBounds.midX, yBy: -Glyph.contentBounds.midY)
-    t.concat()
-
-    // Colored glyphs (non-template): neutral structure + gold lock accent,
-    // echoing the app icon. Disabled variants dim both colors; the slash
-    // carries the "off" semantics.
-    let dim = disabled ? 0.6 : 1.0
-    let neutral = neutral.withAlphaComponent(dim)
-    let accent = accent.withAlphaComponent(dim)
-
-    func rounded(_ rect: NSRect, _ radius: CGFloat) -> NSBezierPath {
-        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-    }
-    func oval(at center: NSPoint, radius: CGFloat) -> NSBezierPath {
-        let p = NSBezierPath()
-        p.appendOval(in: NSRect(x: center.x - radius, y: center.y - radius,
-                                width: radius * 2, height: radius * 2))
-        return p
-    }
-    // Filled half-ring matching a stroked shackle (stroke -> fill conversion).
-    func shackleRing() -> NSBezierPath {
-        let p = NSBezierPath()
-        let outer = Glyph.shackleRadius + Glyph.shackleStroke / 2
-        let inner = Glyph.shackleRadius - Glyph.shackleStroke / 2
-        p.appendArc(withCenter: Glyph.shackleCenter, radius: outer,
-                    startAngle: 0, endAngle: 180, clockwise: false)
-        p.appendArc(withCenter: Glyph.shackleCenter, radius: inner,
-                    startAngle: 180, endAngle: 0, clockwise: true)
-        p.close()
-        return p
-    }
-    func standFill() {
-        neutral.setFill()
-        NSBezierPath(rect: Glyph.neckRect).fill()
-        rounded(Glyph.baseRect, Glyph.baseRadius).fill()
-    }
-
-    // Slash stroke converted to a filled capsule, so it can join the even-odd
-    // path and punch a transparent band through the filled screen (macOS-style
-    // "off" mark; where it crosses the lock hole it stays ink, as in system
-    // slashed glyphs).
-    func slashCapsule() -> NSBezierPath {
-        let a = Glyph.slashFrom, b = Glyph.slashTo
-        let dx = b.x - a.x, dy = b.y - a.y
-        let len = hypot(dx, dy)
-        let angDeg = atan2(dy, dx) * 180 / .pi
-        let hw = Glyph.slashStroke / 2
-        let nx = -dy / len * hw, ny = dx / len * hw
-        let p = NSBezierPath()
-        p.move(to: NSPoint(x: a.x + nx, y: a.y + ny))
-        p.line(to: NSPoint(x: b.x + nx, y: b.y + ny))
-        p.appendArc(withCenter: b, radius: hw,
-                    startAngle: angDeg + 90, endAngle: angDeg - 90, clockwise: true)
-        p.line(to: NSPoint(x: a.x - nx, y: a.y - ny))
-        p.appendArc(withCenter: a, radius: hw,
-                    startAngle: angDeg - 90, endAngle: angDeg + 90, clockwise: true)
-        p.close()
-        return p
-    }
-    // Diagonal slash painted on top (used for the outline glyph).
-    func slashOverlay() {
-        let line = NSBezierPath()
-        line.move(to: Glyph.slashFrom)
-        line.line(to: Glyph.slashTo)
-        line.lineWidth = Glyph.slashStroke
-        line.lineCapStyle = .round
-        neutral.setStroke()
-        line.stroke()
-    }
-
-    if filled {
-        // Filled screen with the padlock knocked out: one even-odd path
-        // (screen + lock body + shackle ring -> transparent lock silhouette).
-        let screen = NSBezierPath()
-        screen.windingRule = .evenOdd
-        screen.append(rounded(Glyph.screenRect, Glyph.screenRadius))
-        screen.append(rounded(Glyph.lockBodyRect, Glyph.lockRadius))
-        screen.append(shackleRing())
-        if disabled { screen.append(slashCapsule()) }
-        accent.setFill()
-        screen.fill()
-        standFill()
-    } else {
-        // Screen as an even-odd ring (outer minus inner rounded rect).
-        let ring = NSBezierPath()
-        ring.windingRule = .evenOdd
-        ring.append(rounded(Glyph.screenRect, Glyph.screenRadius))
-        let inset = Glyph.screenStroke / 2
-        ring.append(rounded(Glyph.screenRect.insetBy(dx: inset, dy: inset),
-                            Glyph.screenRadius - inset))
-        neutral.setFill()
-        ring.fill()
-        standFill()
-
-        // Shackle (gold, part of the lock).
-        let sh = NSBezierPath()
-        sh.appendArc(withCenter: Glyph.shackleCenter, radius: Glyph.shackleRadius,
-                     startAngle: 0, endAngle: 180, clockwise: false)
-        sh.lineWidth = Glyph.shackleStroke
-        sh.lineCapStyle = .round
-        accent.setStroke()
-        sh.stroke()
-
-        // Solid lock body with the keyhole knocked out (even-odd).
-        let lock = NSBezierPath()
-        lock.windingRule = .evenOdd
-        lock.append(rounded(Glyph.lockBodyRect, Glyph.lockRadius))
-        lock.append(oval(at: Glyph.keyholeCenter, radius: Glyph.keyholeRadius))
-        lock.appendRect(Glyph.keyholeStem)
-        accent.setFill()
-        lock.fill()
-
-        // Painted-over slash; the outline has no large ink area to punch.
-        if disabled {
-            slashOverlay()
-        }
-    }
-
+    let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+    NSGraphicsContext.current = ctx
+    let cg = ctx.cgContext
+    cg.interpolationQuality = .high
+    cg.setAllowsAntialiasing(true)
+    cg.setShouldAntialias(true)
+    draw(cg)
     NSGraphicsContext.restoreGraphicsState()
+    if let pt = pointSize {
+        rep.size = pt
+    }
     return rep
 }
 
-func writePNG(_ data: Data, to path: String) {
+func squirclePath(in rect: CGRect, n: CGFloat = Design.squircleExponent) -> CGPath {
+    let cx = rect.midX, cy = rect.midY
+    let rx = rect.width / 2, ry = rect.height / 2
+    let path = CGMutablePath()
+    let steps = 256
+    for i in 0...steps {
+        let theta = CGFloat(i) / CGFloat(steps) * 2.0 * .pi
+        let ct = cos(theta), st = sin(theta)
+        let x = cx + rx * (ct >= 0 ? 1 : -1) * pow(abs(ct), 2.0 / n)
+        let y = cy + ry * (st >= 0 ? 1 : -1) * pow(abs(st), 2.0 / n)
+        if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
+        else { path.addLine(to: CGPoint(x: x, y: y)) }
+    }
+    path.closeSubpath()
+    return path
+}
+
+func drawLinearGradient(_ cg: CGContext, colors: [CGColor], locations: [CGFloat],
+                        start: CGPoint, end: CGPoint) {
+    let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+    let grad = CGGradient(colorsSpace: cs, colors: colors as CFArray, locations: locations)!
+    cg.drawLinearGradient(grad, start: start, end: end,
+                          options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+}
+
+func drawRadialGradient(_ cg: CGContext, colors: [CGColor], locations: [CGFloat],
+                        center: CGPoint, radius: CGFloat) {
+    let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+    let grad = CGGradient(colorsSpace: cs, colors: colors as CFArray, locations: locations)!
+    cg.drawRadialGradient(grad, startCenter: center, startRadius: 0,
+                          endCenter: center, endRadius: radius,
+                          options: [.drawsAfterEndLocation])
+}
+
+// MARK: - App Icon Renderer
+
+func renderAppIconRep(pixels: Int) -> NSBitmapImageRep {
+    makeBitmap(pixelsWide: pixels, pixelsHigh: pixels) { cg in
+        cg.saveGState()
+        cg.scaleBy(x: CGFloat(pixels) / Design.canvas, y: CGFloat(pixels) / Design.canvas)
+
+        let sq = squirclePath(in: Design.squircleRect)
+
+        // Soft macOS elevation drop shadow
+        cg.saveGState()
+        cg.setShadow(offset: CGSize(width: 0, height: -18), blur: 36, color: rgba(0x000000, 0.38))
+        cg.setFillColor(Palette.bgBot)
+        cg.addPath(sq)
+        cg.fillPath()
+        cg.restoreGState()
+
+        // Deep Midnight Sapphire squircle body
+        cg.saveGState()
+        cg.addPath(sq)
+        cg.clip()
+        drawLinearGradient(cg,
+                           colors: [Palette.bgTop, Palette.bgMid, Palette.bgBot],
+                           locations: [0.0, 0.50, 1.0],
+                           start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100))
+        // Overhead atmospheric sheen
+        drawRadialGradient(cg,
+                           colors: [rgba(0x93C5FD, 0.13), rgba(0x93C5FD, 0.0)],
+                           locations: [0.0, 1.0],
+                           center: CGPoint(x: 512, y: 900), radius: 520)
+        // Ambient cyan halo behind chronometer dial
+        drawRadialGradient(cg,
+                           colors: [Palette.glow, rgba(0x000000, 0.0)],
+                           locations: [0.0, 1.0],
+                           center: CGPoint(x: 512, y: 440), radius: 430)
+
+        // Directional inner rim border (catches light cleanly in both Dark and Light Docks)
+        let rimPath = sq.copy(strokingWithWidth: 7, lineCap: .round, lineJoin: .round, miterLimit: 4)
+        cg.saveGState()
+        cg.addPath(rimPath)
+        cg.clip()
+        drawLinearGradient(cg,
+                           colors: [rgba(0xFFFFFF, 0.32), rgba(0x93C5FD, 0.12), rgba(0x38BDF8, 0.18)],
+                           locations: [0.0, 0.55, 1.0],
+                           start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100))
+        cg.restoreGState()
+        cg.restoreGState()
+
+        let cx = Design.dialCenter.x
+        let cy = Design.dialCenter.y
+        let dialR = Design.dialRadius
+        let faceR = Design.faceRadius
+        let shackleR = Design.shackleRadius
+        let shackleArcY = Design.shackleArcY
+        let endAng = Design.scheduleEndAngle
+
+        // 1. Machined Satin-Titanium Shackle
+        let shackle = CGMutablePath()
+        shackle.move(to: CGPoint(x: cx - shackleR, y: cy + dialR - 46))
+        shackle.addLine(to: CGPoint(x: cx - shackleR, y: shackleArcY))
+        shackle.addArc(center: CGPoint(x: cx, y: shackleArcY), radius: shackleR,
+                       startAngle: .pi, endAngle: 0, clockwise: true)
+        shackle.addLine(to: CGPoint(x: cx + shackleR, y: cy + dialR - 46))
+        let strokedShackle = shackle.copy(strokingWithWidth: Design.shackleStroke,
+                                          lineCap: .round, lineJoin: .round, miterLimit: 4)
+
+        cg.saveGState()
+        cg.setShadow(offset: CGSize(width: 0, height: -14), blur: 26, color: rgba(0x000000, 0.50))
+        cg.setFillColor(rgba(0xCBD5E1))
+        cg.addPath(strokedShackle)
+        cg.fillPath()
+        cg.restoreGState()
+
+        cg.saveGState()
+        cg.addPath(strokedShackle)
+        cg.clip()
+        drawLinearGradient(cg,
+                           colors: [rgba(0xFFFFFF), rgba(0xE2E8F0), rgba(0x94A3B8), rgba(0x526278)],
+                           locations: [0.0, 0.34, 0.76, 1.0],
+                           start: CGPoint(x: cx - 50, y: 845), end: CGPoint(x: cx + 40, y: 585))
+        // Smooth radial specular highlight across the top of the arch (no hard line-cap seams)
+        drawRadialGradient(cg,
+                           colors: [rgba(0xFFFFFF, 0.62), rgba(0xFFFFFF, 0.0)],
+                           locations: [0.0, 1.0],
+                           center: CGPoint(x: cx, y: shackleArcY + shackleR + 18), radius: 130)
+        // Soft ambient occlusion where the shackle legs seat into the circular bezel
+        drawLinearGradient(cg,
+                           colors: [rgba(0x091224, 0.0), rgba(0x091224, 0.44)],
+                           locations: [0.0, 1.0],
+                           start: CGPoint(x: cx, y: cy + dialR + 28), end: CGPoint(x: cx, y: cy + dialR - 22))
+        cg.restoreGState()
+
+        // 2. Machined Circular Watch Bezel + Inner Chamfer
+        let outerOval = CGRect(x: cx - dialR, y: cy - dialR, width: dialR * 2, height: dialR * 2)
+        cg.saveGState()
+        cg.setShadow(offset: CGSize(width: 0, height: -22), blur: 40, color: rgba(0x000000, 0.56))
+        cg.setFillColor(rgba(0xCBD5E1))
+        cg.fillEllipse(in: outerOval)
+        cg.restoreGState()
+
+        cg.saveGState()
+        cg.addEllipse(in: outerOval)
+        cg.clip()
+        drawLinearGradient(cg,
+                           colors: [rgba(0xFFFFFF), rgba(0xDEE6F0), rgba(0x9AA9BE), rgba(0x5C6C84)],
+                           locations: [0.0, 0.30, 0.72, 1.0],
+                           start: CGPoint(x: cx - 85, y: cy + dialR), end: CGPoint(x: cx + 85, y: cy - dialR))
+        cg.setStrokeColor(rgba(0xFFFFFF, 0.80))
+        cg.setLineWidth(5)
+        cg.strokeEllipse(in: outerOval.insetBy(dx: 3, dy: 3))
+        cg.restoreGState()
+
+        // Inner CNC chamfer step leading down into the sapphire face
+        let chamferOval = CGRect(x: cx - faceR - 8, y: cy - faceR - 8,
+                                 width: (faceR + 8) * 2, height: (faceR + 8) * 2)
+        cg.saveGState()
+        cg.addEllipse(in: chamferOval)
+        cg.clip()
+        drawLinearGradient(cg,
+                           colors: [rgba(0x3B4B63), rgba(0xD5E0EC)],
+                           locations: [0.0, 1.0],
+                           start: CGPoint(x: cx, y: cy + faceR + 8), end: CGPoint(x: cx, y: cy - faceR - 8))
+        cg.restoreGState()
+
+        // 3. Recessed Deep Sapphire Watch Face
+        let faceOval = CGRect(x: cx - faceR, y: cy - faceR, width: faceR * 2, height: faceR * 2)
+        cg.saveGState()
+        cg.addEllipse(in: faceOval)
+        cg.clip()
+        drawLinearGradient(cg,
+                           colors: [Palette.faceTop, Palette.faceBot],
+                           locations: [0.0, 1.0],
+                           start: CGPoint(x: cx, y: cy + faceR), end: CGPoint(x: cx, y: cy - faceR))
+
+        // Luminous 20-minute countdown sector wedge (12:00 -> 4:00), neatly bounded inside the tick ring
+        let wedge = CGMutablePath()
+        wedge.move(to: CGPoint(x: cx, y: cy))
+        wedge.addArc(center: CGPoint(x: cx, y: cy), radius: Design.arcTrackRadius,
+                     startAngle: .pi / 2, endAngle: endAng, clockwise: true)
+        wedge.closeSubpath()
+        cg.saveGState()
+        cg.addPath(wedge)
+        cg.clip()
+        drawRadialGradient(cg,
+                           colors: [Palette.accentMid.copy(alpha: 0.42)!, Palette.accentMid.copy(alpha: 0.12)!],
+                           locations: [0.0, 1.0],
+                           center: CGPoint(x: cx, y: cy), radius: Design.arcTrackRadius)
+        cg.restoreGState()
+
+        // Curved sapphire crystal glass sheen across top half
+        cg.saveGState()
+        let glassRect = CGRect(x: cx - faceR * 1.15, y: cy + faceR * 0.08,
+                               width: faceR * 2.3, height: faceR * 1.4)
+        cg.addEllipse(in: glassRect)
+        cg.clip()
+        drawLinearGradient(cg,
+                           colors: [rgba(0xFFFFFF, 0.15), rgba(0xFFFFFF, 0.02)],
+                           locations: [0.0, 1.0],
+                           start: CGPoint(x: cx, y: cy + faceR), end: CGPoint(x: cx, y: cy + 12))
+        cg.restoreGState()
+
+        // Recessed inner bezel cast shadow
+        cg.setStrokeColor(rgba(0x000000, 0.48))
+        cg.setLineWidth(14)
+        cg.strokeEllipse(in: faceOval.insetBy(dx: -4, dy: -4))
+        cg.restoreGState()
+
+        // 4. Precision 12-hour dial indices (clean outer perimeter, zero overlap with schedule arc)
+        for i in 0..<12 {
+            let ang = CGFloat(i) * (.pi / 6.0)
+            let isMajor = (i % 3 == 0)
+            let r1 = faceR - (isMajor ? 27 : 20)
+            let r2 = faceR - 10
+            cg.setStrokeColor(rgba(0xE2E8F0, isMajor ? 0.90 : 0.36))
+            cg.setLineWidth(isMajor ? 7.5 : 4.5)
+            cg.setLineCap(.round)
+            cg.move(to: CGPoint(x: cx + cos(ang) * r1, y: cy + sin(ang) * r1))
+            cg.addLine(to: CGPoint(x: cx + cos(ang) * r2, y: cy + sin(ang) * r2))
+            cg.strokePath()
+        }
+
+        // 5. Glowing schedule sweep arc on its own concentric inner track (12:00 -> 4:00)
+        cg.saveGState()
+        cg.setShadow(offset: .zero, blur: 18, color: Palette.accentMid.copy(alpha: 0.85)!)
+        cg.setStrokeColor(Palette.accentMid)
+        cg.setLineWidth(11)
+        cg.setLineCap(.round)
+        cg.addArc(center: CGPoint(x: cx, y: cy), radius: Design.arcTrackRadius,
+                  startAngle: .pi / 2, endAngle: endAng, clockwise: true)
+        cg.strokePath()
+        cg.restoreGState()
+
+        // 6. Luminous 12:00 & 4:00 baton hands + center jewel cap
+        cg.saveGState()
+        cg.setShadow(offset: CGSize(width: 0, height: -5), blur: 18,
+                     color: Palette.accentMid.copy(alpha: 0.70)!)
+
+        cg.setStrokeColor(Palette.accentHi)
+        cg.setLineWidth(28)
+        cg.setLineCap(.round)
+        cg.move(to: CGPoint(x: cx, y: cy))
+        cg.addLine(to: CGPoint(x: cx, y: cy + 104))
+        cg.strokePath()
+
+        cg.setStrokeColor(Palette.accentMid)
+        cg.setLineWidth(28)
+        cg.move(to: CGPoint(x: cx, y: cy))
+        cg.addLine(to: CGPoint(x: cx + cos(endAng) * 98, y: cy + sin(endAng) * 98))
+        cg.strokePath()
+
+        // Machined center jewel pin
+        cg.setShadow(offset: CGSize(width: 0, height: -2), blur: 8, color: rgba(0x000000, 0.45))
+        cg.setFillColor(rgba(0xFFFFFF))
+        cg.fillEllipse(in: CGRect(x: cx - 22, y: cy - 22, width: 44, height: 44))
+        cg.setShadow(offset: .zero, blur: 0, color: nil)
+        cg.setFillColor(Palette.accentLo)
+        cg.fillEllipse(in: CGRect(x: cx - 9, y: cy - 9, width: 18, height: 18))
+        cg.restoreGState()
+
+        cg.restoreGState()
+    }
+}
+
+// MARK: - Menu Bar Glyph Renderer (colored non-template, dual dark/light palettes)
+
+func renderGlyphRep(filled: Bool, disabled: Bool = false, isDark: Bool,
+                    pixels: Int, previewBackground: CGColor? = nil) -> NSBitmapImageRep {
+    let ptSize = NSSize(width: CGFloat(pixels) / 2.0, height: CGFloat(pixels) / 2.0) // @2x density
+    return makeBitmap(pixelsWide: pixels, pixelsHigh: pixels, pointSize: ptSize) { cg in
+        if let bg = previewBackground {
+            cg.setFillColor(bg)
+            cg.fill(CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        }
+
+        // Draw glyph inside a transparency layer when a preview backdrop is present,
+        // so CGBlendMode.clear knockouts reveal the backdrop cleanly without punching
+        // transparent holes through the preview card itself.
+        if previewBackground != nil {
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
+
+        let scale = CGFloat(pixels) / Glyph.grid
+        cg.saveGState()
+        cg.scaleBy(x: scale, y: scale)
+
+        let accent  = isDark ? (disabled ? Palette.darkAccentOff : Palette.darkAccent)
+                             : (disabled ? Palette.lightAccentOff : Palette.lightAccent)
+        let slashCol = isDark ? Palette.darkSlash : Palette.lightSlash
+
+        let cx = Glyph.cx
+        let dialY = Glyph.dialY
+        let dialR = Glyph.dialRadius
+        let rMid = dialR - Glyph.ringStroke / 2
+        let shackleR = Glyph.shackleRadius
+        // Analytical intersection of shackle legs with the circular dial midline (seamless join)
+        let shackleFootY = dialY + sqrt(max(0, rMid * rMid - shackleR * shackleR))
+
+        // Closed U-shackle + dial structure.
+        // In disabled mode, opaque shapes are composited inside per-role
+        // transparency layers so overlapping strokes (shackle/ring join) never
+        // double-alpha, and in filled mode the dial area is cleared before
+        // filling so the shackle never bleeds through a translucent dial.
+        let opaqueNeutral = isDark ? Palette.darkNeutral : Palette.lightNeutral
+        let neutralAlpha: CGFloat = disabled ? (isDark ? Palette.darkNeutralOffA : Palette.lightNeutralOffA) : 1.0
+
+        let shackle = CGMutablePath()
+        let footY = filled ? (dialY + dialR * 0.62) : shackleFootY
+        shackle.move(to: CGPoint(x: cx - shackleR, y: footY))
+        shackle.addLine(to: CGPoint(x: cx - shackleR, y: Glyph.shackleArcY))
+        shackle.addArc(center: CGPoint(x: cx, y: Glyph.shackleArcY), radius: shackleR,
+                       startAngle: .pi, endAngle: 0, clockwise: true)
+        shackle.addLine(to: CGPoint(x: cx + shackleR, y: footY))
+
+        if filled {
+            // 1. Shackle clipped cleanly outside the dial circle
+            cg.saveGState()
+            cg.setAlpha(neutralAlpha)
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            cg.setStrokeColor(opaqueNeutral)
+            cg.setLineWidth(Glyph.shackleStroke)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.addPath(shackle)
+            cg.strokePath()
+            cg.setBlendMode(.clear)
+            cg.fillEllipse(in: CGRect(x: cx - dialR, y: dialY - dialR,
+                                      width: dialR * 2, height: dialR * 2))
+            cg.endTransparencyLayer()
+            cg.restoreGState()
+
+            // 2. Keep-Awake ON: solid luminous dial with crisp knocked-out 12:00-4:00 hands
+            cg.saveGState()
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            cg.setFillColor(accent)
+            cg.fillEllipse(in: CGRect(x: cx - dialR, y: dialY - dialR,
+                                      width: dialR * 2, height: dialR * 2))
+
+            cg.setBlendMode(.clear)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.setLineWidth(Glyph.fillHandStroke)
+            cg.move(to: CGPoint(x: cx, y: dialY + Glyph.fillHandTop))
+            cg.addLine(to: CGPoint(x: cx, y: dialY))
+            cg.addLine(to: CGPoint(x: cx + cos(Glyph.handAngle) * Glyph.fillHandSide,
+                                   y: dialY + sin(Glyph.handAngle) * Glyph.fillHandSide))
+            cg.strokePath()
+            cg.endTransparencyLayer()
+            cg.restoreGState()
+        } else {
+            // 1. Seamless shackle + circular dial bezel in one uniform transparency layer
+            cg.saveGState()
+            cg.setAlpha(neutralAlpha)
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            cg.setStrokeColor(opaqueNeutral)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.setLineWidth(Glyph.shackleStroke)
+            cg.addPath(shackle)
+            cg.strokePath()
+
+            cg.setLineWidth(Glyph.ringStroke)
+            cg.strokeEllipse(in: CGRect(x: cx - rMid, y: dialY - rMid,
+                                        width: rMid * 2, height: rMid * 2))
+            cg.endTransparencyLayer()
+            cg.restoreGState()
+
+            // 2. Schedule ON, Keep-Awake OFF: luminous accent 12:00-4:00 hands
+            cg.setStrokeColor(accent)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.setLineWidth(Glyph.outlineHandStroke)
+            cg.move(to: CGPoint(x: cx, y: dialY + Glyph.outlineHandTop))
+            cg.addLine(to: CGPoint(x: cx, y: dialY))
+            cg.addLine(to: CGPoint(x: cx + cos(Glyph.handAngle) * Glyph.outlineHandSide,
+                                   y: dialY + sin(Glyph.handAngle) * Glyph.outlineHandSide))
+            cg.strokePath()
+        }
+
+        // macOS SF-Symbols style 45-degree off slash with transparent knockout moat
+        if disabled {
+            cg.saveGState()
+            cg.setBlendMode(.clear)
+            cg.setLineCap(.round)
+            cg.setLineWidth(Glyph.slashMoatWidth)
+            cg.move(to: Glyph.slashFrom)
+            cg.addLine(to: Glyph.slashTo)
+            cg.strokePath()
+            cg.restoreGState()
+
+            cg.saveGState()
+            cg.setStrokeColor(slashCol)
+            cg.setLineCap(.round)
+            cg.setLineWidth(Glyph.slashStroke)
+            cg.move(to: Glyph.slashFrom)
+            cg.addLine(to: Glyph.slashTo)
+            cg.strokePath()
+            cg.restoreGState()
+        }
+
+        cg.restoreGState()
+
+        if previewBackground != nil {
+            cg.endTransparencyLayer()
+        }
+    }
+}
+
+// MARK: - Output Generation
+
+func writePNG(_ rep: NSBitmapImageRep, to path: String) {
+    guard let data = rep.representation(using: .png, properties: [:]) else {
+        fputs("failed to encode PNG for \(path)\n", stderr)
+        exit(1)
+    }
     try! data.write(to: URL(fileURLWithPath: path))
     print("wrote \(path)")
 }
 
-// app icon
-let appIcon = renderAppIcon()
-guard let tiff = appIcon.tiffRepresentation,
-      let rep = NSBitmapImageRep(data: tiff),
-      let png = rep.representation(using: .png, properties: [:]) else {
-    print("failed to render app icon")
+// 1. App icon PNG (1024x1024) + multi-resolution AppIcon.icns
+let appIcon1024 = renderAppIconRep(pixels: 1024)
+writePNG(appIcon1024, to: "\(outDir)/icon-1024.png")
+
+let iconsetDir = "\(outDir)/AppIcon.iconset"
+try? FileManager.default.removeItem(atPath: iconsetDir)
+try! FileManager.default.createDirectory(atPath: iconsetDir, withIntermediateDirectories: true)
+let iconsetSlots: [(String, Int)] = [
+    ("icon_16x16.png", 16),
+    ("icon_16x16@2x.png", 32),
+    ("icon_32x32.png", 32),
+    ("icon_32x32@2x.png", 64),
+    ("icon_128x128.png", 128),
+    ("icon_128x128@2x.png", 256),
+    ("icon_256x256.png", 256),
+    ("icon_256x256@2x.png", 512),
+    ("icon_512x512.png", 512),
+    ("icon_512x512@2x.png", 1024),
+]
+for (name, px) in iconsetSlots {
+    let rep = px == 1024 ? appIcon1024 : renderAppIconRep(pixels: px)
+    let data = rep.representation(using: .png, properties: [:])!
+    try! data.write(to: URL(fileURLWithPath: "\(iconsetDir)/\(name)"))
+}
+let icnsPath = "\(outDir)/AppIcon.icns"
+let iconutil = Process()
+iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+iconutil.arguments = ["-c", "icns", iconsetDir, "-o", icnsPath]
+try! iconutil.run()
+iconutil.waitUntilExit()
+try? FileManager.default.removeItem(atPath: iconsetDir)
+if iconutil.terminationStatus != 0 {
+    fputs("iconutil failed with exit status \(iconutil.terminationStatus)\n", stderr)
     exit(1)
 }
-writePNG(png, to: "\(outDir)/icon-1024.png")
+print("wrote \(icnsPath)")
 
-// menu bar glyphs: normal / filled, plus the slashed "scheduling off"
-// variant of each; the app picks by state (AppDelegate.glyphResourceName).
-// Two palettes (non-template colored glyphs): the dark-bar set keeps the
-// plain names, the light-bar set gets a "-light" suffix — the app switches
-// by effectiveAppearance. Gold echoes the app icon's padlock.
-let palettes: [(String, NSColor, NSColor)] = [
-    ("", color(0xF2F4F8), color(0xFFC53D)),   // dark bar: soft white + gold
-    ("-light", color(0x2A2C31), color(0xC78800)), // light bar: near-black + darker gold
+// 2. Menu bar glyphs (4 states x 2 palettes = 8 files)
+let variants: [(String, Bool, Bool)] = [
+    ("menubar-icon", false, false),
+    ("menubar-icon-fill", true, false),
+    ("menubar-icon-off", false, true),
+    ("menubar-icon-fill-off", true, true),
 ]
-for (suffix, neutral, accent) in palettes {
-    for (base, filled, disabled) in [("menubar-icon", false, false),
-                                     ("menubar-icon-fill", true, false),
-                                     ("menubar-icon-off", false, true),
-                                     ("menubar-icon-fill-off", true, true)] {
-        let glyphPNG = renderGlyphRep(filled: filled, disabled: disabled, pixels: 36,
-                                      neutral: neutral, accent: accent)
-            .representation(using: .png, properties: [:])!
-        writePNG(glyphPNG, to: "\(outDir)/\(base)\(suffix).png")
+for (suffix, isDark) in [("", true), ("-light", false)] {
+    for (base, filled, disabled) in variants {
+        let rep = renderGlyphRep(filled: filled, disabled: disabled, isDark: isDark, pixels: 36)
+        writePNG(rep, to: "\(outDir)/\(base)\(suffix).png")
         if preview {
-            let isDark = suffix.isEmpty
-            let big = renderGlyphRep(filled: filled, disabled: disabled, pixels: 512,
-                                     previewBackground: isDark ? color(0x4A5068) : color(0xE8EAF2),
-                                     neutral: neutral, accent: accent)
-                .representation(using: .png, properties: [:])!
+            let bg = isDark ? rgba(0x4A5068) : rgba(0xE8EAF2)
+            let big = renderGlyphRep(filled: filled, disabled: disabled, isDark: isDark,
+                                     pixels: 512, previewBackground: bg)
             writePNG(big, to: "\(outDir)/preview-\(isDark ? "" : "light-")\(base).png")
         }
     }

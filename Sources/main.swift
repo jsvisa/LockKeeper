@@ -284,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var networkMonitor: NWPathMonitor?
     var workspaceObservers = [NSObjectProtocol]()
     var appearanceObservation: NSKeyValueObservation?
+    var buttonAppearanceObservation: NSKeyValueObservation?
     var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -315,10 +316,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             .store(in: &cancellables)
 
-        // Swap glyph palettes when the menu bar appearance changes.
+        // Swap glyph palettes when the menu bar appearance changes. Observe
+        // the status item button itself (wallpaper tinting can give the bar a
+        // dark appearance even when NSApp stays in light mode, and the button's
+        // appearance often settles only after it attaches to the status bar).
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: []) {
-            [weak self] _, _ in self?.updateIcon()
+            [weak self] _, _ in
+            DispatchQueue.main.async { self?.updateIcon() }
         }
+        buttonAppearanceObservation = item.button?.observe(\.effectiveAppearance, options: []) {
+            [weak self] _, _ in
+            DispatchQueue.main.async { self?.updateIcon() }
+        }
+        DispatchQueue.main.async { [weak self] in self?.updateIcon() }
 
         observeScreensAndWake()
 
@@ -464,8 +474,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     // Menu bar glyphs rendered by scripts/make_icon.swift, shipped in the
-    // bundle as colored (non-template) images: gold lock accent + neutral
-    // structure, one palette per menu bar appearance.
+    // bundle as colored (non-template) images: glacier-cyan dial accent +
+    // neutral structure, one palette per menu bar appearance.
     private static let glyphsDark: [String: NSImage] = [
         "menubar-icon": loadGlyph("menubar-icon"),
         "menubar-icon-fill": loadGlyph("menubar-icon-fill"),

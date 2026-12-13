@@ -8,7 +8,7 @@
 
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black)](#) [![Swift](https://img.shields.io/badge/Swift-single%20file-orange)](#) [![tests](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml/badge.svg)](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-[中文说明](#中文说明) · [Screenshots](#screenshots) · [Why not KeepingYouAwake?](#why-not-keepingyouawake) · [Install via Homebrew](#install-via-homebrew)
+[中文说明](#中文说明) · [Screenshots](#screenshots) · [Why not KeepingYouAwake?](#why-not-keepingyouawake) · [Install via Homebrew](#install-via-homebrew) · [First launch & signing](#first-launch--signing)
 
 </div>
 
@@ -56,6 +56,7 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 - 🔋 **Power-aware**: reads the power source every 30 s; switching to battery re-locks within a minute
 - 🌙 **Bilingual**: English and 简体中文, follows the system language
 - 🚀 **Keep awake**: system stays awake (background work + network keep running) while the screen still locks on schedule — backed by `caffeinate -i -w <pid>`, crash-safe, no orphan processes
+- 🪫 **Low-battery guard**: keep-awake pauses automatically while on battery at or below a threshold (default 10%, adjustable 5–50%) and resumes once plugged in or charged above it
 - 💻 **Start at Login**: one toggle — installs a per-user launchd agent (login start + crash auto-restart)
 - 🪶 **Featherweight**: one Swift file, no Sparkle, no dependencies, no admin rights, ~20 MB idle
 
@@ -65,7 +66,45 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 brew install --cask jsvisa/tap/lockkeeper
 ```
 
-The cask downloads a checksum-verified prebuilt zip (mirrored in [jsvisa/homebrew-tap](https://github.com/jsvisa/homebrew-tap/tree/main/dist)). The builds are ad-hoc signed (no Apple Developer ID), so the first launch needs a right-click → **Open**, or clear quarantine with `xattr -d com.apple.quarantine /Applications/LockKeeper.app`.
+The cask downloads a checksum-verified prebuilt zip (mirrored in [jsvisa/homebrew-tap](https://github.com/jsvisa/homebrew-tap/tree/main/dist)). Homebrew quarantines what it downloads (there is no `--no-quarantine` opt-out any more), so the first launch needs a one-time approval — see [First launch & signing](#first-launch--signing).
+
+To skip that prompt, use the installer script instead: curl + unzip set no quarantine attribute, and it verifies the code seal before installing to `/Applications`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jsvisa/LockKeeper/main/scripts/install-release.sh | bash
+```
+
+## First launch & signing
+
+Release builds are **ad-hoc signed** — there is no Apple Developer ID behind them, so they are not notarized. What that means on first launch:
+
+| How you got the app | First launch |
+|---|---|
+| `install-release.sh` (curl + unzip) | Opens directly (no quarantine attribute, no Gatekeeper check) |
+| `brew install --cask` or a zip downloaded in a browser, macOS 15 Sequoia or later | Blocked once. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway**, confirm with your password. (Right-click → Open no longer bypasses Gatekeeper on Sequoia.) |
+| `brew install --cask` or a browser download, macOS 13–14 | Right-click (Control-click) the app → **Open** → **Open** |
+| Any of the above, from Terminal | `xattr -d com.apple.quarantine /Applications/LockKeeper.app` |
+
+> ⚠️ **Move the app to `/Applications` before the first launch.** A quarantined app started from Downloads runs from a randomized read-only path (App Translocation). If you enable **Start at Login** from there, the launchd agent records that temporary path, and it disappears after a restart — then the agent fails to start. Launch from `/Applications` (or `~/Applications`) first, then turn on Start at Login.
+
+### Why ad-hoc?
+
+Gatekeeper only opens a downloaded app without a prompt when it is signed with a **Developer ID** certificate *and* notarized by Apple, which requires the paid Apple Developer Program. Until then the project ships ad-hoc builds. If a Developer ID certificate is ever added, the release steps are:
+
+```sh
+# 1. sign with the hardened runtime and a secure timestamp
+codesign --force --options runtime --timestamp \
+  --sign "Developer ID Application: <Name> (<TEAMID>)" dist/LockKeeper.app
+# 2. package (-X keeps AppleDouble ._* files out of the zip) and notarize
+(cd dist && zip -qrX LockKeeper.zip LockKeeper.app)
+xcrun notarytool submit dist/LockKeeper.zip --keychain-profile <profile> --wait
+# 3. staple the ticket to the app, then re-zip it for distribution
+xcrun stapler staple dist/LockKeeper.app
+```
+
+### Packaging a release
+
+`./scripts/build.sh --zip` builds, ad-hoc signs and writes `dist/LockKeeper-<version>.zip`, then unzips it into a temp dir and requires `codesign -v` to pass before printing the SHA-256. The zip is made with `zip -X`: recent macOS stamps every new file with a protected `com.apple.provenance` attribute, and without `-X` both `zip` and `ditto -c -k` store it as AppleDouble `._*` entries, which a plain `unzip` turns into stray files inside the bundle — breaking the code seal so Gatekeeper reports the app as "damaged".
 
 ## Build & install
 
@@ -85,7 +124,7 @@ That runs `swift build -c release`, ad-hoc signs, installs to `~/Applications`, 
 swift test
 ```
 
-Unit tests cover the scheduling matrix (day/night boundaries, wrapped windows, power-source branches, disabled state) and run in CI on every push.
+Unit tests cover the scheduling matrix (day/night boundaries, wrapped windows, power-source branches, disabled state), the keep-awake pause decisions (screens/offline, low battery) and `pmset -g batt` parsing, and run in CI on every push.
 
 ### Run at login
 
@@ -122,6 +161,20 @@ Every 30 seconds the app computes the desired screen-saver idle timeout from the
 brew install --cask jsvisa/tap/lockkeeper
 ```
 
+Homebrew 会给下载的 cask 打 quarantine 属性（已不再有 `--no-quarantine` 选项），所以首次启动需要按下面的「签名说明」确认一次。想跳过这一步，可以用安装脚本一行安装（curl + unzip 不打 quarantine，脚本还会先校验签名完整性再安装）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jsvisa/LockKeeper/main/scripts/install-release.sh | bash
+```
+
+**签名说明**：发布包是 ad-hoc 签名（没有 Apple Developer ID，未经 notarization）。用 `brew install --cask` 安装、或用浏览器下载 zip 再解压，首次启动会被拦截：
+
+- macOS 15 Sequoia 及以后：打开「系统设置 → 隐私与安全性」，在下方点「仍要打开」，输入密码确认（Sequoia 起右键 → 打开已不能绕过 Gatekeeper）；
+- macOS 13–14：右键（Control-点按）app → 打开 → 打开；
+- 或者在终端执行 `xattr -d com.apple.quarantine /Applications/LockKeeper.app`。
+
+⚠️ 首次启动前先把 app 移到 `/Applications`：从「下载」目录直接打开的带 quarantine 的 app 会被 App Translocation 放到随机的只读路径运行，此时开启「登录时启动」，launchd agent 记下的是这个临时路径，重启后就失效了。
+
 或从源码构建：
 
 ```sh
@@ -130,6 +183,8 @@ cd LockKeeper && ./scripts/build.sh --install
 ```
 
 设置里的「登录时启动」开关会安装 launchd agent：开机自启动、崩溃自动重启，正常退出不重启。单测：`swift test`。
+
+低电量保护：只用电池且电量 ≤ 阈值（默认 10%，可在设置里调到 5–50%）时自动暂停「保持唤醒」，接通电源或电量回升后自动恢复。
 
 手动锁屏 `Ctrl+Cmd+Q` 任何时候都可用；设置改动立即生效。界面中文 / English 跟随系统语言。
 

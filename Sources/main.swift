@@ -48,6 +48,7 @@ final class Config: ObservableObject {
     static let presetACIdleMinutes = 20
     static let presetBatteryIdleMinutes = 5
     static let presetNightIdleMinutes = 10
+    static let presetLowBatteryThreshold = 10
 
     @Published var enabled: Bool { didSet { ud.set(enabled, forKey: "enabled") } }
     @Published var keepAwake: Bool { didSet { ud.set(keepAwake, forKey: "keepAwake") } }
@@ -55,6 +56,15 @@ final class Config: ObservableObject {
     // unreachable, so the Mac can actually idle-sleep when the owner is away.
     @Published var pauseWhenScreensOffOffline: Bool {
         didSet { ud.set(pauseWhenScreensOffOffline, forKey: "pauseWhenScreensOffOffline") }
+    }
+    // Pause keep-awake while running on battery at or below the threshold
+    // (KYA's "battery override"), so a forgotten keep-awake cannot drain
+    // the battery flat.
+    @Published var stopOnLowBattery: Bool {
+        didSet { ud.set(stopOnLowBattery, forKey: "stopOnLowBattery") }
+    }
+    @Published var lowBatteryThreshold: Int {
+        didSet { ud.set(lowBatteryThreshold, forKey: "lowBatteryThreshold") }
     }
     @Published var dayStartHour: Int { didSet { ud.set(dayStartHour, forKey: "dayStartHour") } }
     @Published var dayEndHour: Int { didSet { ud.set(dayEndHour, forKey: "dayEndHour") } }
@@ -69,6 +79,8 @@ final class Config: ObservableObject {
             "enabled": true,
             "keepAwake": false,
             "pauseWhenScreensOffOffline": false,
+            "stopOnLowBattery": true,
+            "lowBatteryThreshold": Self.presetLowBatteryThreshold,
             "dayStartHour": Self.presetDayStartHour,
             "dayEndHour": Self.presetDayEndHour,
             "acIdleMinutes": Self.presetACIdleMinutes,
@@ -79,6 +91,8 @@ final class Config: ObservableObject {
         enabled = ud.bool(forKey: "enabled")
         keepAwake = ud.bool(forKey: "keepAwake")
         pauseWhenScreensOffOffline = ud.bool(forKey: "pauseWhenScreensOffOffline")
+        stopOnLowBattery = ud.bool(forKey: "stopOnLowBattery")
+        lowBatteryThreshold = ud.integer(forKey: "lowBatteryThreshold")
         dayStartHour = ud.integer(forKey: "dayStartHour")
         dayEndHour = ud.integer(forKey: "dayEndHour")
         acIdleMinutes = ud.integer(forKey: "acIdleMinutes")
@@ -101,12 +115,38 @@ enum Policy {
     private static let pmsetPath: String? = ["/usr/bin/pmset", "/usr/sbin/pmset"]
         .first { FileManager.default.isExecutableFile(atPath: $0) }
 
-    static func onAC() -> Bool {
+    /// Power source and internal battery charge from one `pmset -g batt` call.
+    static func readPower() -> (onAC: Bool, batteryPercent: Int?) {
         guard let path = pmsetPath else {
             debugLog("no usable pmset binary found")
-            return false
+            return (false, nil)
         }
-        return runCmd(path, ["-g", "batt"]).contains("AC Power")
+        return parseBatt(runCmd(path, ["-g", "batt"]))
+    }
+
+    static func onAC() -> Bool {
+        readPower().onAC
+    }
+
+    /// Parses `pmset -g batt` output (pure, so tests can feed fixtures):
+    ///
+    ///     Now drawing from 'Battery Power'
+    ///      -InternalBattery-0 (id=1234)	92%; discharging; 4:02 remaining present: true
+    ///
+    /// onAC follows the "Now drawing from" line. batteryPercent is the
+    /// internal battery's charge, nil when the Mac has no internal battery
+    /// (desktops print no such line; a UPS line is deliberately ignored).
+    static func parseBatt(_ output: String) -> (onAC: Bool, batteryPercent: Int?) {
+        let onAC = output.contains("AC Power")
+        var percent: Int?
+        for line in output.split(whereSeparator: \.isNewline)
+        where line.contains("InternalBattery") {
+            if let r = line.range(of: #"\d{1,3}%"#, options: .regularExpression) {
+                percent = Int(line[r].dropLast())
+                break
+            }
+        }
+        return (onAC, percent)
     }
 
     static func idleSeconds(_ c: Config, date: Date = Date()) -> Int {
@@ -122,15 +162,35 @@ enum Policy {
         return c.nightIdleMinutes * 60
     }
 
+    // Low-battery pause (pure): only on battery power with a known internal
+    // battery charge at or below the threshold. On AC, or on a Mac without a
+    // battery, it never pauses.
+    static func lowBatteryPause(onAC: Bool, batteryPercent: Int?,
+                                stopOnLowBattery: Bool, lowBatteryThreshold: Int) -> Bool {
+        guard stopOnLowBattery, !onAC, let pct = batteryPercent else { return false }
+        return pct <= lowBatteryThreshold
+    }
+
     // Keep-awake pause decision (pure, no observers): caffeinate must not run
-    // while the screens are asleep AND the network is unreachable, when the
-    // pause option is on. Any other combination keeps it running, and the
-    // option only ever narrows keep-awake (never enables it on its own).
+    // while the screens are asleep AND the network is unreachable, when that
+    // pause option is on, nor on battery at or below the low-battery
+    // threshold, when that option is on. Any other combination keeps it
+    // running, and both options only ever narrow keep-awake (never enable it
+    // on their own).
     static func shouldRunCaffeinate(keepAwake: Bool,
                                     pauseWhenScreensOffOffline: Bool,
                                     screensAsleep: Bool,
-                                    networkUp: Bool) -> Bool {
+                                    networkUp: Bool,
+                                    onAC: Bool,
+                                    batteryPercent: Int?,
+                                    stopOnLowBattery: Bool,
+                                    lowBatteryThreshold: Int) -> Bool {
         guard keepAwake else { return false }
+        if lowBatteryPause(onAC: onAC, batteryPercent: batteryPercent,
+                           stopOnLowBattery: stopOnLowBattery,
+                           lowBatteryThreshold: lowBatteryThreshold) {
+            return false
+        }
         guard pauseWhenScreensOffOffline else { return true }
         return !(screensAsleep && !networkUp)
     }
@@ -273,6 +333,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var statusLine: NSMenuItem?
     var scheduleToggleItem: NSMenuItem?
     var keepAwakeItem: NSMenuItem?
+    var lowBatteryItem: NSMenuItem?
+    // True while keep-awake is configured on but paused by the low-battery
+    // clause; shown in the menu so the checkmark is not misread.
+    var pausedForLowBattery = false
+    var lastKeepAwakeDecision = ""
     var settingsWindow: NSWindow?
     var lastWritten = -1
     var tickTimer: Timer?
@@ -302,8 +367,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         applyPolicy()
         syncKeepAwake()
 
+        // One pmset read per tick feeds both the lock schedule and the
+        // low-battery keep-awake pause; syncKeepAwake is idempotent, so the
+        // tick also resumes keep-awake once the Mac is plugged in or charged
+        // past the threshold.
         tickTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.applyPolicy()
+            let power = Policy.readPower()
+            self?.applyPolicy(onAC: power.onAC)
+            self?.syncKeepAwake(power: power)
         }
 
         // Settings changes converge onto the system within ~250 ms.
@@ -438,6 +509,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         keepAwakeItem = awake
         menu.addItem(awake)
 
+        let lowBattery = NSMenuItem(
+            title: L10n.t("低电量，防睡眠已暂停", "Low battery — keep-awake paused"),
+            action: nil, keyEquivalent: "")
+        lowBattery.isEnabled = false
+        lowBattery.isHidden = !pausedForLowBattery
+        lowBatteryItem = lowBattery
+        menu.addItem(lowBattery)
+
         menu.addItem(.separator())
 
         let settings = NSMenuItem(
@@ -456,6 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         statusLine?.title = statusText()
         scheduleToggleItem?.state = config.enabled ? .on : .off
         keepAwakeItem?.state = config.keepAwake ? .on : .off
+        lowBatteryItem?.isHidden = !pausedForLowBattery
         updateIcon()
     }
 
@@ -571,8 +651,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // MARK: enforcement
 
-    func applyPolicy() {
-        let desired = Policy.idleSeconds(config)
+    func applyPolicy(onAC: Bool? = nil) {
+        let desired = onAC.map { Policy.idleSeconds(config, onAC: $0, date: Date()) }
+            ?? Policy.idleSeconds(config)
         if desired != lastWritten {
             let ok = Policy.writeIdleSeconds(desired)
             Policy.debugLog("write idleTime \(lastWritten) -> \(desired): \(ok ? "ok" : "FAILED")")
@@ -580,17 +661,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
-    func syncKeepAwake() {
+    func syncKeepAwake(power: (onAC: Bool, batteryPercent: Int?)? = nil) {
         updateNetworkMonitor()
+        let power = power ?? Policy.readPower()
         let shouldRun = Policy.shouldRunCaffeinate(
             keepAwake: config.keepAwake,
             pauseWhenScreensOffOffline: config.pauseWhenScreensOffOffline,
             screensAsleep: screensAsleep,
-            networkUp: networkUp)
-        Policy.debugLog("keep-awake decision: keepAwake=\(config.keepAwake) "
+            networkUp: networkUp,
+            onAC: power.onAC,
+            batteryPercent: power.batteryPercent,
+            stopOnLowBattery: config.stopOnLowBattery,
+            lowBatteryThreshold: config.lowBatteryThreshold)
+        pausedForLowBattery = config.keepAwake && Policy.lowBatteryPause(
+            onAC: power.onAC, batteryPercent: power.batteryPercent,
+            stopOnLowBattery: config.stopOnLowBattery,
+            lowBatteryThreshold: config.lowBatteryThreshold)
+        let battDesc = power.batteryPercent.map { "\($0)%" } ?? "none"
+        let decision = "keep-awake decision: keepAwake=\(config.keepAwake) "
             + "pauseOpt=\(config.pauseWhenScreensOffOffline) "
             + "screensAsleep=\(screensAsleep) networkUp=\(networkUp) "
-            + "-> \(shouldRun ? "run" : "paused")")
+            + "onAC=\(power.onAC) battery=\(battDesc) "
+            + "lowBattOpt=\(config.stopOnLowBattery) threshold=\(config.lowBatteryThreshold)% "
+            + "-> \(shouldRun ? "run" : "paused")"
+        // The 30 s tick re-evaluates constantly: log only when the inputs
+        // or the outcome change, so the debug log stays readable.
+        if decision != lastKeepAwakeDecision {
+            Policy.debugLog(decision)
+            lastKeepAwakeDecision = decision
+        }
         setKeepAwake(shouldRun)
     }
 
@@ -674,6 +773,22 @@ struct SettingsView: View {
                    isOn: $c.pauseWhenScreensOffOffline)
             Text(L10n.t("仅当「保持唤醒」开启时生效：息屏且断网时暂停防睡眠进程，让 Mac 正常睡眠；屏幕唤醒或网络恢复后自动继续。",
                         "Only applies while Keep awake is on: pauses it while the display is asleep and the network is unreachable, so the Mac can actually sleep; resumes when either condition lifts."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            Toggle(L10n.t("低电量时暂停防睡眠", "Pause keep-awake on low battery"),
+                   isOn: $c.stopOnLowBattery)
+            if c.stopOnLowBattery {
+                row(L10n.t("电量阈值", "Battery threshold")) {
+                    Stepper(value: $c.lowBatteryThreshold, in: 5...50) {
+                        Text(L10n.t("≤ \(c.lowBatteryThreshold)% 时暂停", "≤ \(c.lowBatteryThreshold)%"))
+                            .frame(width: 84, alignment: .trailing)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            Text(L10n.t("仅使用电池且电量 ≤ 阈值时暂停防睡眠，接通电源或电量回升后自动恢复。",
+                        "Pauses keep-awake while running on battery at or below the threshold; resumes automatically once plugged in or charged above it."))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 

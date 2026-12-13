@@ -56,6 +56,7 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 - 🔋 **Power-aware**: reads the power source every 30 s; switching to battery re-locks within a minute
 - 🌙 **Bilingual**: English and 简体中文, follows the system language
 - 🚀 **Keep awake**: system stays awake (background work + network keep running) while the screen still locks on schedule — backed by `caffeinate -i -w <pid>`, crash-safe, no orphan processes
+- 🪫 **Low-battery guard**: keep-awake pauses automatically while on battery at or below a threshold (default 10%, adjustable 5–50%) and resumes once plugged in or charged above it
 - 💻 **Start at Login**: one toggle — installs a per-user launchd agent (login start + crash auto-restart)
 - 🪶 **Featherweight**: one Swift file, no Sparkle, no dependencies, no admin rights, ~20 MB idle
 
@@ -123,7 +124,7 @@ That runs `swift build -c release`, ad-hoc signs, installs to `~/Applications`, 
 swift test
 ```
 
-Unit tests cover the scheduling matrix (day/night boundaries, wrapped windows, power-source branches, disabled state) and run in CI on every push.
+Unit tests cover the scheduling matrix (day/night boundaries, wrapped windows, power-source branches, disabled state), the keep-awake pause decisions (screens/offline, low battery) and `pmset -g batt` parsing, and run in CI on every push.
 
 ### Run at login
 
@@ -182,6 +183,8 @@ cd LockKeeper && ./scripts/build.sh --install
 ```
 
 设置里的「登录时启动」开关会安装 launchd agent：开机自启动、崩溃自动重启，正常退出不重启。单测：`swift test`。
+
+低电量保护：只用电池且电量 ≤ 阈值（默认 10%，可在设置里调到 5–50%）时自动暂停「保持唤醒」，接通电源或电量回升后自动恢复。
 
 手动锁屏 `Ctrl+Cmd+Q` 任何时候都可用；设置改动立即生效。界面中文 / English 跟随系统语言。
 

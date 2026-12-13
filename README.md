@@ -6,7 +6,7 @@
 
 **A native macOS menubar app that schedules *when your Mac locks* — by time of day and power source — with a built-in keep-awake toggle.**
 
-[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black)](#) [![Swift](https://img.shields.io/badge/Swift-single%20file-orange)](#) [![tests](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml/badge.svg)](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black)](#) [![Swift](https://img.shields.io/badge/Swift-native-orange)](#) [![tests](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml/badge.svg)](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
 [中文说明](#中文说明) · [Screenshots](#screenshots) · [Why not KeepingYouAwake?](#why-not-keepingyouawake) · [Install via Homebrew](#install-via-homebrew) · [First launch & signing](#first-launch--signing)
 
@@ -16,9 +16,18 @@
 
 ## Screenshots
 
-| 中文 | English |
+| Popover (click the menu bar icon) | Settings |
 |---|---|
-| ![settings zh](docs/screenshots/settings-zh.png) | ![settings en](docs/screenshots/settings-en.png) |
+| ![popover en](docs/screenshots/popover-en.png) | ![settings en](docs/screenshots/settings-en.png) |
+| ![popover zh](docs/screenshots/popover-zh.png) | ![settings zh](docs/screenshots/settings-zh.png) |
+
+| Temporary override active (amber pill, conflict strip, paused badge) |
+|---|
+| ![popover override en dark](docs/screenshots/popover-override-en.png) |
+
+| Menu bar icon states (off / active / override amber label / open-shackle / paused) |
+|---|
+| ![menu bar states dark](docs/screenshots/menubar-dark.png) |
 
 ## Why not KeepingYouAwake?
 
@@ -34,11 +43,11 @@ Sleep-prevention assertions never touch the screen saver — with one big caveat
 
 | | KeepingYouAwake | LockKeeper |
 |---|---|---|
-| Prevent system / display sleep | ✓ | ✓ built-in toggle |
+| Prevent system / display sleep | ✓ | ✓ built-in toggle, with timers |
 | Schedule when the screen **locks** by time of day | ✗ | ✓ |
 | Different idle time on battery vs. power | ✗ | ✓ |
-| Pause auto-lock entirely | ✗ | ✓ |
-| Native, single-file, no update framework | ✓ | ✓ (~600 lines of Swift) |
+| Pause auto-lock entirely | ✗ | ✓ (or temporarily override it) |
+| Native, no update framework | ✓ | ✓ |
 
 Typical rules people use LockKeeper for:
 
@@ -51,14 +60,16 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 
 ## Features
 
-- ☕ **Menubar app** (LSUIElement) — a cup-and-padlock icon that fills when keep-awake is on
-- ⏱ **Idle-lock schedule**: separate idle timeouts for day-on-power / day-on-battery / night
-- 🔋 **Power-aware**: reads the power source every 30 s; switching to battery re-locks within a minute
+- 🔒 **Expressive menu bar icon**: a two-axis padlock — the **shackle** is closed while auto-lock is armed and visibly open when locking is off, and the **body** shows the keep-awake state: neutral outline (off), solid cyan with a lightning bolt (`caffeinate` running), or a crisp amber outline with a solid amber bolt (configured on but paused by a guard). An optional live `20m` timer sits next to it (amber while a temporary override is active)
+- 🎛 **Control Center-style popover**: one click opens the current lock timer with quick override pills (`2m 5m 15m 30m 1h Off`), a keep-awake toggle with duration chips (`Always 1h 2h 5h 8h`) and countdowns, plus Lock Now (same as macOS's built-in `⌃⌘Q`), Settings and Quit. Option-click or right-click the icon toggles keep awake instantly
+- ⏱ **Idle-lock schedule**: separate idle timeouts for day-on-power / day-on-battery / night, with one-click scenario presets (Balanced 20·5·10, Strict 5·2·5, Relaxed 60·15·30) and a 24-hour day/night bar
+- ⏸ **Temporary override**: lock in 2 minutes before stepping away — or never lock during a meeting. Overrides auto-revert after 1h / 2h / 4h / at the end of the current day or night period, or stay until resumed; the icon and popover always show what is governing right now
+- 🚀 **Keep awake with timers**: the system stays awake (background work + network keep running) while the screen still locks on schedule — backed by `caffeinate -i -w <pid>`, crash-safe, no orphan processes. Optional 1h/2h/5h/8h timers turn it off automatically
+- 🪫 **Battery guards**: keep-awake pauses while on battery at or below a threshold (default 10%, adjustable 5–50%), and optionally while the display is off *and* the network is down so the Mac can actually sleep when you are away
+- ⚠️ **Lock-chain conflict detection**: reads `pmset -g custom` and warns when macOS would turn the display off earlier than your lock schedule (the display sleep leads straight to the lock), with a button that opens the system Lock Screen settings
 - 🌙 **Bilingual**: English and 简体中文, follows the system language
-- 🚀 **Keep awake**: system stays awake (background work + network keep running) while the screen still locks on schedule — backed by `caffeinate -i -w <pid>`, crash-safe, no orphan processes
-- 🪫 **Low-battery guard**: keep-awake pauses automatically while on battery at or below a threshold (default 10%, adjustable 5–50%) and resumes once plugged in or charged above it
 - 💻 **Start at Login**: one toggle — installs a per-user launchd agent (login start + crash auto-restart)
-- 🪶 **Featherweight**: one Swift file, no Sparkle, no dependencies, no admin rights, ~20 MB idle
+- 🪶 **Featherweight**: pure AppKit/SwiftUI — no Sparkle, no third-party dependencies, no admin rights, ~20 MB idle
 
 ## Install via Homebrew
 
@@ -124,7 +135,13 @@ That runs `swift build -c release`, ad-hoc signs, installs to `~/Applications`, 
 swift test
 ```
 
-Unit tests cover the scheduling matrix (day/night boundaries, wrapped windows, power-source branches, disabled state), the keep-awake pause decisions (screens/offline, low battery) and `pmset -g batt` parsing, and run in CI on every push.
+Unit tests cover the scheduling matrix (day/night boundaries, wrapped windows, power-source branches, disabled state), the temporary override (activation, expiry, end-of-period boundaries incl. windows that wrap midnight), keep-awake timers and pause decisions (screens/offline, low battery), the `pmset -g batt` and `pmset -g custom` parsing plus lock-chain conflict detection, duration labels, and the menu bar glyph mapping. Tests and `--render-previews` both run against a process-local in-memory defaults store — they never read or write the real `com.lockkeeper` settings, the debug log, the screensaver idle time, or `caffeinate`. Tests run in CI on every push.
+
+### Menu bar
+
+- **Click** the icon: popover with the live timer, override pills and keep-awake controls
+- **Option-click** or **right-click**: toggle keep awake without opening anything
+- The label shows the effective timeout (`20m`). **Label amber = temporary override** (an override countdown, e.g. `2m`, is drawn amber until it reverts); **icon amber = keep-awake paused by a guard** (low battery or screens-offline), shown by the amber padlock body — the two signals are independent and can appear together
 
 ### Run at login
 
@@ -138,7 +155,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.lockkeeper.plist
 ## How it works
 
 Every 30 seconds the app computes the desired screen-saver idle timeout from the current time window and power source, and writes it with
-`defaults -currentHost write com.apple.screensaver idleTime` — only when the value actually changes. The settings live in the `com.lockkeeper` defaults domain.
+`defaults -currentHost write com.apple.screensaver idleTime` — only when the value actually changes. While a temporary override is active, the override value is what gets written; when it expires (or you hit Resume), the schedule takes over again. The settings live in the `com.lockkeeper` defaults domain.
+
+Keep awake holds a system-sleep assertion through a child `caffeinate -i -w <pid>` process; a duration timer (or the popover toggle) ends it, and guards pause it without killing the configuration. The power source is re-read every 30 s and also immediately via the persistent `IOPSNotificationCreateRunLoopSource` callback (armed once at launch), so switching to battery re-locks immediately, not on the next tick.
 
 > ⚠️ macOS note: on recent macOS releases `pmset` moved from `/usr/sbin` to `/usr/bin`; LockKeeper resolves the binary at startup, so both layouts work.
 
@@ -154,6 +173,14 @@ Every 30 seconds the app computes the desired screen-saver idle timeout from the
 | 白天 · 电池 | 5 分钟 |
 | 夜间 | 10 分钟 |
 | 关闭调度 | 不自动锁屏 |
+
+菜单栏图标是一把两轴小挂锁：**锁环**闭合 = 自动锁屏已布防，锁环打开 = 暂不锁屏；**锁体**反映 keep awake 状态——中空轮廓（未开启）、青色实心带闪电（`caffeinate` 运行中）、琥珀色描边 + 实心琥珀闪电（已配置但因低电量等被暂停）。旁边的实时倒计时（如 `20m`）仅在临时 override 生效时显示为琥珀色，与锁体的琥珀色（guard 暂停）相互独立。
+
+单击图标打开 Control Center 风格的 popover：当前锁屏时间一目了然，一键切换临时 override（`2m 5m 15m 30m 1h 不锁`），keep awake 开关与时长（一直 / 1h / 2h / 5h / 8h）带剩余时间倒计时，底部是立即锁屏（等同系统自带的 `⌃⌘Q`）、设置与退出；Option+点击或右键图标可直接切换 keep awake。
+
+设置窗口里有场景预设（日常办公 20·5·10 / 外勤安全 5·2·5 / 宅家宽松 60·15·30）、24 小时日/夜条，以及 display sleep 冲突检测——当 macOS 的「关闭显示器」早于这里的锁屏配置时给出琥珀色提醒，并可一键打开系统 Lock Screen 设置。
+
+临时 override：出门前点 `2m`，两分钟后锁屏；开会时点「不锁」，可选 1h / 2h / 4h / 到本时段结束 / 手动几种自动恢复方式，到期自动回到日程，菜单栏图标全程如实反映当前由哪条规则接管。
 
 构建与安装（需要 macOS 13+ 和 Xcode 命令行工具）：
 
@@ -184,7 +211,7 @@ cd LockKeeper && ./scripts/build.sh --install
 
 设置里的「登录时启动」开关会安装 launchd agent：开机自启动、崩溃自动重启，正常退出不重启。单测：`swift test`。
 
-低电量保护：只用电池且电量 ≤ 阈值（默认 10%，可在设置里调到 5–50%）时自动暂停「保持唤醒」，接通电源或电量回升后自动恢复。
+低电量保护：只用电池且电量 ≤ 阈值（默认 10%，可在设置里调到 5–50%）时自动暂停「保持唤醒」，接通电源或电量回升后自动恢复；也可选「息屏且断网时暂停」，长时间离开时让 Mac 正常睡眠。keep awake 还支持时长计时（一直 / 1h / 2h / 5h / 8h），到时自动关闭。
 
 手动锁屏 `Ctrl+Cmd+Q` 任何时候都可用；设置改动立即生效。界面中文 / English 跟随系统语言。
 

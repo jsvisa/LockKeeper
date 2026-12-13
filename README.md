@@ -8,7 +8,7 @@
 
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black)](#) [![Swift](https://img.shields.io/badge/Swift-single%20file-orange)](#) [![tests](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml/badge.svg)](https://github.com/jsvisa/LockKeeper/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-[中文说明](#中文说明) · [Screenshots](#screenshots) · [Why not KeepingYouAwake?](#why-not-keepingyouawake) · [Install via Homebrew](#install-via-homebrew)
+[中文说明](#中文说明) · [Screenshots](#screenshots) · [Why not KeepingYouAwake?](#why-not-keepingyouawake) · [Install via Homebrew](#install-via-homebrew) · [First launch & signing](#first-launch--signing)
 
 </div>
 
@@ -65,7 +65,45 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 brew install --cask jsvisa/tap/lockkeeper
 ```
 
-The cask downloads a checksum-verified prebuilt zip (mirrored in [jsvisa/homebrew-tap](https://github.com/jsvisa/homebrew-tap/tree/main/dist)). The builds are ad-hoc signed (no Apple Developer ID), so the first launch needs a right-click → **Open**, or clear quarantine with `xattr -d com.apple.quarantine /Applications/LockKeeper.app`.
+The cask downloads a checksum-verified prebuilt zip (mirrored in [jsvisa/homebrew-tap](https://github.com/jsvisa/homebrew-tap/tree/main/dist)). This is the recommended channel: Homebrew does not set the quarantine attribute, so the app opens directly with no Gatekeeper prompt.
+
+Without Homebrew, the installer script does the same (curl + unzip set no quarantine; it also verifies the code seal before installing):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jsvisa/LockKeeper/main/scripts/install-release.sh | bash
+```
+
+## First launch & signing
+
+Release builds are **ad-hoc signed** — there is no Apple Developer ID behind them, so they are not notarized. What that means on first launch:
+
+| How you got the app | First launch |
+|---|---|
+| `brew install --cask` or `install-release.sh` | Opens directly (no quarantine attribute, no Gatekeeper check) |
+| Zip downloaded in a browser, macOS 15 Sequoia or later | Blocked once. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway**, confirm with your password. (Right-click → Open no longer bypasses Gatekeeper on Sequoia.) |
+| Zip downloaded in a browser, macOS 13–14 | Right-click (Control-click) the app → **Open** → **Open** |
+| Any of the above, from Terminal | `xattr -d com.apple.quarantine /Applications/LockKeeper.app` |
+
+> ⚠️ **Move the app to `/Applications` before the first launch.** A quarantined app started from Downloads runs from a randomized read-only path (App Translocation). If you enable **Start at Login** from there, the launchd agent records that temporary path, and it disappears after a restart — then the agent fails to start. Launch from `/Applications` (or `~/Applications`) first, then turn on Start at Login.
+
+### Why ad-hoc?
+
+Gatekeeper only opens a downloaded app without a prompt when it is signed with a **Developer ID** certificate *and* notarized by Apple, which requires the paid Apple Developer Program. Until then the project ships ad-hoc builds and recommends Homebrew. If a Developer ID certificate is ever added, the release steps are:
+
+```sh
+# 1. sign with the hardened runtime and a secure timestamp
+codesign --force --options runtime --timestamp \
+  --sign "Developer ID Application: <Name> (<TEAMID>)" dist/LockKeeper.app
+# 2. package (-X keeps AppleDouble ._* files out of the zip) and notarize
+(cd dist && zip -qrX LockKeeper.zip LockKeeper.app)
+xcrun notarytool submit dist/LockKeeper.zip --keychain-profile <profile> --wait
+# 3. staple the ticket to the app, then re-zip it for distribution
+xcrun stapler staple dist/LockKeeper.app
+```
+
+### Packaging a release
+
+`./scripts/build.sh --zip` builds, ad-hoc signs and writes `dist/LockKeeper-<version>.zip`, then unzips it into a temp dir and requires `codesign -v` to pass before printing the SHA-256. The zip is made with `zip -X`: recent macOS stamps every new file with a protected `com.apple.provenance` attribute, and without `-X` both `zip` and `ditto -c -k` store it as AppleDouble `._*` entries, which a plain `unzip` turns into stray files inside the bundle — breaking the code seal so Gatekeeper reports the app as "damaged".
 
 ## Build & install
 
@@ -121,6 +159,20 @@ Every 30 seconds the app computes the desired screen-saver idle timeout from the
 ```sh
 brew install --cask jsvisa/tap/lockkeeper
 ```
+
+推荐用 Homebrew 安装：Homebrew 不会给 app 打 quarantine 属性，首次启动不会被 Gatekeeper 拦截。不用 Homebrew 也可以一行安装（curl + unzip 同样不打 quarantine，脚本还会先校验签名完整性再安装）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jsvisa/LockKeeper/main/scripts/install-release.sh | bash
+```
+
+**签名说明**：发布包是 ad-hoc 签名（没有 Apple Developer ID，未经 notarization）。如果是用浏览器下载 zip 再解压，首次启动会被拦截：
+
+- macOS 15 Sequoia 及以后：打开「系统设置 → 隐私与安全性」，在下方点「仍要打开」，输入密码确认（Sequoia 起右键 → 打开已不能绕过 Gatekeeper）；
+- macOS 13–14：右键（Control-点按）app → 打开 → 打开；
+- 或者在终端执行 `xattr -d com.apple.quarantine /Applications/LockKeeper.app`。
+
+⚠️ 首次启动前先把 app 移到 `/Applications`：从「下载」目录直接打开的带 quarantine 的 app 会被 App Translocation 放到随机的只读路径运行，此时开启「登录时启动」，launchd agent 记下的是这个临时路径，重启后就失效了。
 
 或从源码构建：
 

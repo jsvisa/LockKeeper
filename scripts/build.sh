@@ -4,6 +4,8 @@
 # Usage:
 #   ./scripts/build.sh            -> build into dist/LockKeeper.app
 #   ./scripts/build.sh --install  -> build, then install to ~/Applications and relaunch
+#   ./scripts/build.sh --zip      -> build, then package dist/LockKeeper-<version>.zip
+#                                    and verify the seal survives an unzip round-trip
 #
 # Requires Xcode command line tools. The app is ad-hoc signed (no identity needed).
 
@@ -35,6 +37,35 @@ echo "==> codesign (ad-hoc)"
 codesign --force --sign - "$APP"
 
 echo "built $APP"
+
+if [ "${1:-}" = "--zip" ]; then
+    VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)
+    ZIP=dist/$APP_NAME-$VERSION.zip
+    echo "==> packaging $ZIP"
+    # -X drops extended attributes. Recent macOS stamps every new file with a
+    # protected com.apple.provenance xattr that xattr -c cannot remove; without
+    # -X, zip (and ditto -c -k alike) stores it as AppleDouble ._* entries,
+    # which a plain unzip (Homebrew, most users) turns into real files inside
+    # the bundle and breaks the code seal ("a sealed resource is missing or
+    # invalid"; Gatekeeper then reports the app as damaged). Do not switch to
+    # ditto -c -k for the same reason.
+    (cd dist && zip -qrX "$APP_NAME-$VERSION.zip" "$APP_NAME.app")
+
+    if unzip -Z1 "$ZIP" | grep -q '/\._\|^\._\|__MACOSX'; then
+        echo "error: $ZIP contains AppleDouble entries" >&2
+        exit 1
+    fi
+
+    # Self-check: extract the way Homebrew does and require a valid seal.
+    VERIFY_DIR=$(mktemp -d)
+    trap 'rm -rf "$VERIFY_DIR"' EXIT
+    unzip -q "$ZIP" -d "$VERIFY_DIR"
+    echo "==> codesign -v on the unzipped copy"
+    codesign -v --strict "$VERIFY_DIR/$APP_NAME.app"
+    echo "seal OK: unzipped $APP_NAME.app is valid on disk"
+    echo "==> sha256"
+    shasum -a 256 "$ZIP"
+fi
 
 if [ "${1:-}" = "--install" ]; then
     echo "==> installing to $INSTALL_DIR"

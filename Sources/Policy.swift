@@ -2,8 +2,11 @@
 // small shell helpers that talk to pmset / defaults / lock screen.
 
 import AppKit
+import CoreGraphics
 import Darwin
 import Foundation
+import IOKit
+import IOKit.pwr_mgt
 
 // Actual keep-awake runtime state driving the menu bar icon. `.off` means
 // configured off; `.active` means caffeinate is actually running; `.paused`
@@ -15,6 +18,31 @@ enum KeepAwakeRuntimeState: Equatable {
     case active
     case paused
     case failed
+}
+
+// Runtime status of LockKeeper's automatic display-sleep override. When
+// macOS's `displaysleep` is shorter than LockKeeper's effective lock timer
+// (or while auto-lock is Never / Off), LockKeeper holds an idle-gated
+// `PreventUserIdleDisplaySleep` IOKit assertion until `idle >= target`,
+// then releases it and locks the screen itself (unless another app holds
+// its own display-sleep assertion, e.g. video playback or a call).
+enum DisplayOverrideState: Equatable {
+    case inactive // not needed: displaysleep is 0 (never) or >= the lock timer
+    case active   // needed and working: the display outlives macOS displaysleep
+    case failed   // needed, but the IOKit assertion could not be created
+}
+
+// Pure decision for the idle-gated display-sleep override.
+enum DisplayOverrideAction: Equatable {
+    /// Hold `PreventUserIdleDisplaySleep` and re-evaluate after `recheckIn`
+    /// seconds (`nil` when effectiveIdleSeconds == 0 / Never auto-lock).
+    case hold(recheckIn: TimeInterval?)
+    /// Release our assertion without locking: not needed, session locked or
+    /// display asleep, or locking was already given up for this idle stretch.
+    case release
+    /// Idle reached effectiveIdleSeconds: release our assertion and lock the
+    /// screen unless another process holds `PreventUserIdleDisplaySleep`.
+    case releaseAndLock
 }
 
 // A macOS displaysleep setting that would turn the display (and thus the
@@ -377,6 +405,180 @@ enum Policy {
             if a.onAC != b.onAC { return a.onAC }
             return severity(b.lockMinutes) < severity(a.lockMinutes)
         }
+    }
+
+    // MARK: idle-gated display-sleep override
+
+    /// Whether macOS `displaysleep` would cut the lock rule short on the
+    /// active power source: a finite displaysleep (0 = never) that is
+    /// shorter than the lock timer — or any finite displaysleep while the
+    /// rule is never-lock, since the display going dark leads straight to
+    /// the lock chain.
+    static func displayOverrideNeeded(effectiveIdleSeconds: Int,
+                                      displaySleepMinutes: Int?) -> Bool {
+        guard let ds = displaySleepMinutes, ds > 0 else { return false }
+        return effectiveIdleSeconds == 0 || ds * 60 < effectiveIdleSeconds
+    }
+
+    /// Pure decision for overriding a shorter macOS `displaysleep` without
+    /// admin privileges. Holding `PreventUserIdleDisplaySleep` permanently
+    /// suppresses the screen saver on macOS 27+ (the never-locking bug of
+    /// the `caffeinate -d` era), so LockKeeper holds it only while
+    /// `idleSeconds < effectiveIdleSeconds` — or for as long as the session
+    /// stays unlocked under never-lock — then releases it and locks the
+    /// screen itself once the configured timeout elapses.
+    static func displayOverrideAction(effectiveIdleSeconds: Int,
+                                      displaySleepMinutes: Int?,
+                                      idleSeconds: Double,
+                                      screenLocked: Bool,
+                                      screensAsleep: Bool,
+                                      wasHoldingAssertion: Bool,
+                                      gaveUpLocking: Bool) -> DisplayOverrideAction {
+        // Never keep a locked or sleeping display backlit (Lock Now, ⌃⌘Q,
+        // lid closed): the lock screen's display must dim and sleep normally.
+        if screenLocked || screensAsleep {
+            return .release
+        }
+
+        let needed = displayOverrideNeeded(effectiveIdleSeconds: effectiveIdleSeconds,
+                                           displaySleepMinutes: displaySleepMinutes)
+        let target = Double(effectiveIdleSeconds)
+
+        if !needed {
+            // The target just shortened below the current idle time while we
+            // were still holding the assertion for a longer one (override
+            // expired, day -> night, a shorter picker value): stock macOS
+            // would start the screen saver right away, so lock promptly
+            // instead of letting powerd's display timer race it.
+            if wasHoldingAssertion, effectiveIdleSeconds > 0,
+               !gaveUpLocking, idleSeconds >= target {
+                return .releaseAndLock
+            }
+            return .release
+        }
+
+        // Never auto-lock (0): keep the display awake until the user locks
+        // or leaves; nothing to re-check before then.
+        if effectiveIdleSeconds == 0 {
+            return .hold(recheckIn: nil)
+        }
+
+        if idleSeconds < target {
+            return .hold(recheckIn: max(1.0, target - idleSeconds))
+        }
+
+        // Idle reached the target. If locking already failed too often for
+        // this idle stretch, stay released so stock display sleep takes over.
+        return gaveUpLocking ? .release : .releaseAndLock
+    }
+
+    /// Seconds since the user's last input (keyboard, mouse, trackpad).
+    /// Takes the MOST RECENT of the two system sources, so neither can
+    /// mistake an active user for an idle one:
+    ///   - `IOHIDSystem` `HIDIdleTime` (IOKit, no Accessibility or Input
+    ///     Monitoring prompt) — real HID hardware events;
+    ///   - `CGEventSource` combined-session idle — also covers input that
+    ///     never reaches IOHIDSystem, e.g. Screen Sharing or accessibility
+    ///     tools posting events, exactly like the stock screen saver timer.
+    static func userIdleSeconds() -> Double {
+        var candidates: [Double] = []
+        let service = IOServiceGetMatchingService(kIOMainPortDefault,
+                                                  IOServiceMatching("IOHIDSystem"))
+        if service != 0 {
+            defer { IOObjectRelease(service) }
+            if let prop = IORegistryEntryCreateCFProperty(
+                service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0
+            )?.takeRetainedValue() as? NSNumber {
+                candidates.append(max(0, prop.doubleValue / 1_000_000_000.0))
+            }
+        }
+        let cg = CGEventSource.secondsSinceLastEventType(
+            .combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        if cg.isFinite, cg >= 0 {
+            candidates.append(cg)
+        }
+        return candidates.min() ?? 0
+    }
+
+    /// True while the current graphical session is at the lock screen.
+    static func isScreenLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        return (dict["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
+    }
+
+    /// True while every active display is asleep (used at launch to seed
+    /// `screensAsleep` before the first NSWorkspace sleep/wake notification).
+    static func areScreensAsleep() -> Bool {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else {
+            return CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success, count > 0 else {
+            return CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        }
+        return displays.prefix(Int(count)).allSatisfy { CGDisplayIsAsleep($0) != 0 }
+    }
+
+    /// True if any process currently holds an active
+    /// `PreventUserIdleDisplaySleep` assertion (e.g. video playback, Zoom).
+    /// Call AFTER releasing LockKeeper's own assertion so only external
+    /// blockers are counted; inactive (level-0) contexts and powerd's
+    /// `InternalPreventDisplaySleep` are excluded by `IOPMCopyAssertionsStatus`.
+    static func hasActiveDisplaySleepAssertion() -> Bool {
+        var unmanaged: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsStatus(&unmanaged) == kIOReturnSuccess,
+              let dict = unmanaged?.takeRetainedValue() as? [String: Any] else {
+            return false
+        }
+        let modern = (dict[kIOPMAssertionTypePreventUserIdleDisplaySleep as String] as? NSNumber)?.intValue ?? 0
+        let legacy = (dict[kIOPMAssertionTypeNoDisplaySleep as String] as? NSNumber)?.intValue ?? 0
+        return modern > 0 || legacy > 0
+    }
+
+    // MARK: PreventUserIdleDisplaySleep assertion (display-sleep override)
+
+    static let displayAssertionName = "LockKeeper display-sleep override" as CFString
+
+    /// Creates LockKeeper's `PreventUserIdleDisplaySleep` assertion with a
+    /// kernel-enforced timeout: if LockKeeper hangs or is frozen, powerd
+    /// turns the assertion off by itself and stock display sleep resumes.
+    /// Returns nil when the assertion could not be created.
+    static func createDisplaySleepAssertion(timeout: TimeInterval,
+                                            details: String) -> IOPMAssertionID? {
+        var id: IOPMAssertionID = 0
+        let properties: [String: Any] = [
+            kIOPMAssertionTypeKey: kIOPMAssertionTypePreventUserIdleDisplaySleep,
+            kIOPMAssertionNameKey: displayAssertionName,
+            kIOPMAssertionDetailsKey: details as CFString,
+            kIOPMAssertionTimeoutKey: Int(timeout.rounded(.up)),
+            kIOPMAssertionTimeoutActionKey: kIOPMAssertionTimeoutActionTurnOff,
+        ]
+        let rc = IOPMAssertionCreateWithProperties(properties as CFDictionary, &id)
+        if rc != kIOReturnSuccess {
+            debugLog("IOPMAssertionCreateWithProperties failed: \(rc)")
+            return nil
+        }
+        return id
+    }
+
+    /// Pushes the assertion's timeout out without a gap. Always prefer this
+    /// over releasing and re-creating: powerd must never see the display
+    /// unasserted while idle time is already past `displaysleep`.
+    static func extendDisplaySleepAssertion(_ id: IOPMAssertionID,
+                                            timeout: TimeInterval) -> Bool {
+        let rc = IOPMAssertionSetProperty(id, kIOPMAssertionTimeoutKey as CFString,
+                                          Int(timeout.rounded(.up)) as CFNumber)
+        if rc != kIOReturnSuccess {
+            debugLog("IOPMAssertionSetProperty(timeout) failed: \(rc)")
+        }
+        return rc == kIOReturnSuccess
+    }
+
+    static func releaseDisplaySleepAssertion(_ id: IOPMAssertionID) {
+        IOPMAssertionRelease(id)
     }
 
     // MARK: lock screen & settings deep link

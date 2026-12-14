@@ -16,8 +16,9 @@ final class AppState: ObservableObject {
     @Published var onAC = true
     @Published var batteryPercent: Int?
 
-    // Inputs to the keep-awake pause decision.
+    // Inputs to the keep-awake pause and display-sleep override decisions.
     @Published var screensAsleep = false
+    @Published var screenLocked = false
     @Published var networkUp = true
 
     // Actual caffeinate process state and the reason it is paused.
@@ -25,9 +26,11 @@ final class AppState: ObservableObject {
     @Published var pausedLowBattery = false
     @Published var pausedScreensOffline = false
 
-    // macOS displaysleep values per power source (pmset -g custom).
+    // macOS displaysleep values per power source (pmset -g custom) and the
+    // live state of LockKeeper's automatic display-sleep override.
     @Published var displaySleepAC: Int?
     @Published var displaySleepBattery: Int?
+    @Published var displayOverrideState: DisplayOverrideState = .inactive
 
     // Bumped once per second while a popover/settings window is visible, so
     // countdown texts re-render and expire right on time.
@@ -145,7 +148,28 @@ final class AppState: ObservableObject {
 
     /// Rich multi-line toolTip for the status item.
     func toolTipText(now: Date = Date()) -> String {
-        "LockKeeper\n\(lockStatusLine(now: now))\n\(keepAwakeStatusLine(now: now))"
+        var lines = ["LockKeeper", lockStatusLine(now: now), keepAwakeStatusLine(now: now)]
+        if let override = displayOverrideStatusLine(now: now) {
+            lines.append(override)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Names the display-sleep override while macOS `displaysleep` is
+    /// shorter than the lock timer, so the toolTip never implies the 30-min
+    /// timer alone is what keeps the display on.
+    private func displayOverrideStatusLine(now: Date) -> String? {
+        guard let conflict = currentDisplaySleepConflict(now: now) else { return nil }
+        switch displayOverrideState {
+        case .inactive:
+            return nil
+        case .active:
+            return L10n.t("显示器：已覆盖 macOS \(conflict.displaySleepMinutes) 分钟息屏",
+                          "Display: overriding macOS \(conflict.displaySleepMinutes) min display sleep")
+        case .failed:
+            return L10n.t("显示器：覆盖未生效，macOS \(conflict.displaySleepMinutes) 分钟后息屏",
+                          "Display: override not running, macOS sleeps it after \(conflict.displaySleepMinutes) min")
+        }
     }
 
     // MARK: override + keep-awake timer actions (called from views)

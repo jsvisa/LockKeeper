@@ -7,6 +7,9 @@
 //     is plugged in or removed, in addition to the 30 s tick.
 //   - 1 s UI tick: only while the popover or settings window is visible, so
 //     countdowns stay fresh; expiry checks run there too.
+//   - display-sleep override: re-evaluated on every tick and config/power/
+//     screen change, plus one fine-grained timer that fires exactly when
+//     idle time reaches the lock target (see DisplayOverrideController).
 //   - Config changes converge within ~80 ms via a debounced sink.
 //
 // Concurrency: every slow subprocess (pmset probes ~120-150 ms each,
@@ -18,6 +21,7 @@
 import AppKit
 import Combine
 import IOKit.ps
+import IOKit.pwr_mgt
 import Network
 import SwiftUI
 
@@ -49,9 +53,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // NSWorkspace, network reachability via NWPathMonitor).
     var networkMonitor: NWPathMonitor?
     var workspaceObservers = [NSObjectProtocol]()
+    var lockScreenObservers = [NSObjectProtocol]()
     var appearanceObservation: NSKeyValueObservation?
     var buttonAppearanceObservation: NSKeyValueObservation?
     var cancellables = Set<AnyCancellable>()
+    // Idle-gated display-sleep override and the fine-grained timer that
+    // re-evaluates it when idle time is about to reach the lock target.
+    private lazy var displayOverride = DisplayOverrideController(
+        environment: .live(log: { Policy.debugLog($0) }))
+    private var displayOverrideTimer: Timer?
+    private var displayOverrideFireAt: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
@@ -64,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // persisted from a previous run must expire before their values
         // leak into the first policy write.
         expireTimers()
+        appState.screensAsleep = Policy.areScreensAsleep()
         refreshPower()
         refreshDisplaySleep()
         // Seed from the system's live idle value so the first applyPolicy
@@ -72,13 +84,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         lastWritten = Policy.readCurrentIdleSeconds()
         applyPolicy(onAC: appState.onAC)
         syncKeepAwake(power: (appState.onAC, appState.batteryPercent))
+        syncDisplayOverride()
         updateIcon()
 
         // One async probe per tick feeds both the lock schedule and the
-        // low-battery keep-awake pause; the completion re-applies policy and
-        // re-syncs caffeinate (idempotent), so the tick also resumes
-        // keep-awake once the Mac is plugged in or charged past the
-        // threshold. No subprocess ever runs on the main thread here.
+        // low-battery keep-awake pause; the completion re-applies policy,
+        // re-syncs caffeinate and re-evaluates the display-sleep override
+        // (all idempotent), so the tick also resumes keep-awake once the
+        // Mac is plugged in or charged past the threshold. No subprocess
+        // ever runs on the main thread here.
         tickTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.expireTimers()
             self?.refreshSystemStateAsync(reapplyPolicy: true)
@@ -93,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard let self else { return }
                 self.syncKeepAwake()
                 self.applyPolicy()
+                self.syncDisplayOverride()
                 self.updateIcon()
             }
             .store(in: &cancellables)
@@ -112,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in self?.updateIcon() }
 
         observeScreensAndWake()
+        observeLockScreen()
         armPowerSourceNotification()
 
         if CommandLine.arguments.contains("--show-settings") {
@@ -123,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers.forEach { center.removeObserver($0) }
         workspaceObservers.removeAll()
+        lockScreenObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        lockScreenObservers.removeAll()
         networkMonitor?.cancel()
         networkMonitor = nil
         if let rls = powerSourceRLS {
@@ -130,6 +148,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             CFRunLoopSourceInvalidate(rls)
             powerSourceRLS = nil
         }
+        displayOverrideTimer?.invalidate()
+        displayOverrideTimer = nil
+        displayOverride.stop(reason: "quit")
         setKeepAwake(false)
         return .terminateNow
     }
@@ -166,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func syncNow() {
         syncKeepAwake()
         applyPolicy()
+        syncDisplayOverride()
         updateIcon()
     }
 
@@ -367,7 +389,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appState.screensAsleep = asleep
         Policy.debugLog("screens \(asleep ? "asleep" : "awake")")
         syncKeepAwake()
+        syncDisplayOverride()
         updateIcon()
+    }
+
+    /// Lock Now (popover footer): drop the display-sleep override first so
+    /// the lock screen's display dims and sleeps normally, then lock. The
+    /// next evaluation sees the locked session and keeps the override off.
+    func lockNow() {
+        displayOverrideTimer?.invalidate()
+        displayOverrideTimer = nil
+        displayOverrideFireAt = nil
+        displayOverride.stop(reason: "Lock Now")
+        Policy.lockScreenNow()
+        closePopover()
     }
 
     // The path monitor runs only while the pause option is on; off, it is
@@ -572,6 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.applyPolicy(onAC: power.onAC)
                     self.syncKeepAwake(power: power)
                 }
+                self.syncDisplayOverride()
                 self.updateIcon()
                 self.probeInFlight = false
                 if self.probeNeedsRerun {
@@ -666,5 +702,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             appState.caffeinateRunning = false
         }
         updateIcon()
+    }
+
+    // MARK: display-sleep override
+
+    /// Re-evaluates the idle-gated `PreventUserIdleDisplaySleep` override
+    /// (see DisplayOverrideController) and mirrors its outcome into the
+    /// observable state the popover, Settings and toolTip read.
+    func syncDisplayOverride() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        displayOverride.evaluate(
+            effectiveIdleSeconds: Policy.effectiveIdleSeconds(config, onAC: appState.onAC, date: Date()),
+            displaySleepMinutes: appState.onAC ? appState.displaySleepAC : appState.displaySleepBattery,
+            screensAsleep: appState.screensAsleep)
+        if appState.displayOverrideState != displayOverride.state {
+            appState.displayOverrideState = displayOverride.state
+        }
+        if appState.screenLocked != displayOverride.screenIsLocked {
+            appState.screenLocked = displayOverride.screenIsLocked
+        }
+        scheduleDisplayOverrideRecheck(displayOverride.recheckIn)
+    }
+
+    /// Arms the one-shot timer for the controller's next re-evaluation.
+    /// The 30 s tick re-derives the same deadline (last input + lock target)
+    /// every time, so a timer already aiming at that moment is kept and
+    /// nothing is churned; only a genuinely different deadline reschedules.
+    private func scheduleDisplayOverrideRecheck(_ delay: TimeInterval?) {
+        guard let delay else {
+            if let timer = displayOverrideTimer {
+                timer.invalidate()
+                displayOverrideTimer = nil
+                displayOverrideFireAt = nil
+            }
+            return
+        }
+        let fireAt = Date().addingTimeInterval(delay)
+        if let existing = displayOverrideFireAt,
+           abs(existing.timeIntervalSince(fireAt)) <= 0.25 {
+            return
+        }
+        displayOverrideTimer?.invalidate()
+        // Common run-loop modes: the lock must fire on time even while a
+        // menu is tracking or the mouse button is held down.
+        let timer = Timer(timeInterval: delay, target: self,
+                          selector: #selector(displayOverrideTimerFired),
+                          userInfo: nil, repeats: false)
+        timer.tolerance = 0
+        RunLoop.main.add(timer, forMode: .common)
+        displayOverrideTimer = timer
+        displayOverrideFireAt = fireAt
+    }
+
+    @objc private func displayOverrideTimerFired() {
+        displayOverrideTimer = nil
+        displayOverrideFireAt = nil
+        syncDisplayOverride()
+        updateIcon()
+    }
+
+    /// The lock screen posts distributed notifications on both transitions.
+    /// They only make the override react promptly — drop the assertion the
+    /// instant the user locks with ⌃⌘Q, pick it up again right after the
+    /// password — the 30 s tick covers any lock/unlock they miss.
+    private func observeLockScreen() {
+        let center = DistributedNotificationCenter.default()
+        for (name, locked) in [("com.apple.screenIsLocked", true),
+                               ("com.apple.screenIsUnlocked", false)] {
+            let observer = center.addObserver(
+                forName: NSNotification.Name(name), object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                Policy.debugLog("screen \(locked ? "locked" : "unlocked") notification")
+                self.syncDisplayOverride()
+                self.updateIcon()
+            }
+            lockScreenObservers.append(observer)
+        }
     }
 }

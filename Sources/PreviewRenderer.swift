@@ -97,8 +97,9 @@ enum PreviewRenderer {
     }
 
     /// 2-minute temporary override active (2h preset), keep-awake paused on
-    /// low battery (8%), and a conflicting macOS displaysleep — the "weird
-    /// but honest" popover state.
+    /// low battery (8%), and a macOS displaysleep shorter than every lock
+    /// rule — overridden automatically, so the popover carries the quiet
+    /// override note. The "weird but honest" popover state.
     private static func overrideConfig() -> Config {
         let c = baseConfig()
         c.overrideIdleMinutes = 2
@@ -110,7 +111,7 @@ enum PreviewRenderer {
     /// Which popover state to render.
     private enum PopoverVariant {
         case base          // everyday popover, keep-awake running
-        case overrideActive // 2-min override + paused badge + conflict strip
+        case overrideActive // 2-min override + paused badge + display-sleep override note
         case scheduleOff   // schedule disabled (Enable toggle off)
         case overrideOff   // live never-lock override, Manual revert
     }
@@ -132,7 +133,8 @@ enum PreviewRenderer {
             app.batteryPercent = 8
             app.pausedLowBattery = true
             app.caffeinateRunning = false
-            app.displaySleepAC = 1 // 1 min < the 2-minute override -> conflict strip
+            app.displaySleepAC = 1
+            app.displayOverrideState = .active // overridden automatically -> no warning strip
         case .scheduleOff:
             config = baseConfig()
             config.enabled = false
@@ -147,7 +149,7 @@ enum PreviewRenderer {
             app = AppState(config: config)
             app.batteryPercent = nil
             app.caffeinateRunning = true
-            // displaySleepAC stays nil: no conflict strip in this snapshot.
+            // displaySleepAC stays nil: no display-sleep override note here.
         }
         app.previewNow = previewNow()
         app.onAC = true
@@ -170,8 +172,9 @@ enum PreviewRenderer {
         app.onAC = true
         app.batteryPercent = nil
         app.caffeinateRunning = true
-        app.displaySleepAC = 5 // conflicts with the 20-min AC / 10-min night rules
+        app.displaySleepAC = 5 // overridden automatically by LockKeeper
         app.displaySleepBattery = nil
+        app.displayOverrideState = .active
         return app
     }
 
@@ -325,7 +328,7 @@ enum PreviewRenderer {
             for (i, segment) in segments.enumerated() {
                 let originX = CGFloat(i) * segmentWidth
                 // Icon vertically centered at 18x18 pt, like the status item.
-                if var img = Bundle.main.image(forResource: NSImage.Name(segment.glyph)) {
+                if let img = Bundle.main.image(forResource: NSImage.Name(segment.glyph)) {
                     img.isTemplate = false
                     img.size = NSSize(width: 18, height: 18)
                     let iconRect = CGRect(x: originX + 14, y: (barHeight - 18) / 2,

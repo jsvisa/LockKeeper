@@ -1,6 +1,6 @@
 // SettingsView.swift — settings window (500 pt, grouped form, zh/en).
 //
-// Sections: live status banner (+ displaysleep conflict banner), auto-lock
+// Sections: live status banner (+ display-sleep override banner), auto-lock
 // schedule (scenario presets, 24-hour day/night bar, whole-hour daytime
 // window, curated idle pickers), keep awake (guards + battery threshold),
 // and general (menu bar timer, start at login). The natural height of all
@@ -165,10 +165,11 @@ struct SettingsView: View {
         }
     }
 
-    // Compact amber banners: one per (power source, displaysleep) pair that
-    // would cut a lock rule short. The rule shown is the LONGEST one the
-    // display-sleep value beats (Never counts as the worst), so the advice
-    // never understates the problem.
+    // Displaysleep status cards: one per (power source, displaysleep) pair
+    // shorter than a lock rule. By default LockKeeper overrides macOS
+    // displaysleep automatically via an idle-gated IOKit assertion (shown as
+    // a calm informational note); only if acquiring that assertion fails on
+    // the active power source does it fall back to an amber warning + Open.
     @ViewBuilder
     private func conflictBanners(now: Date) -> some View {
         let conflicts = Policy.summarizedDisplaySleepConflicts(
@@ -178,31 +179,78 @@ struct SettingsView: View {
             displaySleepAC: app.displaySleepAC,
             displaySleepBattery: app.displaySleepBattery)
         ForEach(conflicts, id: \.self) { conflict in
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(amber)
-                    .padding(.top, 2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(conflictBannerTitle(conflict))
-                        .font(.footnote)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(L10n.t("请在系统设置的「锁定屏幕」中调大「关闭显示器」的时间，并把「要求密码」设为「立即」。",
-                                "Raise “Turn Display Off” in System Settings › Lock Screen, and set “Require password” to immediately."))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                Button(L10n.t("打开设置", "Open")) {
-                    Policy.openLockScreenSettings()
-                }
-                .controlSize(.small)
+            if app.displayOverrideState == .failed && conflict.onAC == app.onAC {
+                failedConflictBanner(conflict)
+            } else {
+                autoOverrideInfoBanner(conflict)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(amber.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
         }
+    }
+
+    private func autoOverrideInfoBanner(_ conflict: DisplaySleepConflict) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "info.circle")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(autoOverrideBannerTitle(conflict))
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(autoOverrideBannerDetail(conflict))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func failedConflictBanner(_ conflict: DisplaySleepConflict) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.footnote)
+                .foregroundStyle(amber)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(conflictBannerTitle(conflict))
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(L10n.t("自动覆盖未能生效。请在系统设置的「锁定屏幕」中调大「关闭显示器」的时间，并把「要求密码」设为「立即」。",
+                            "Automatic override could not start. Raise “Turn Display Off” in System Settings › Lock Screen, and set “Require password” to immediately."))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button(L10n.t("打开设置", "Open")) {
+                Policy.openLockScreenSettings()
+            }
+            .controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(amber.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func autoOverrideBannerTitle(_ conflict: DisplaySleepConflict) -> String {
+        let prefix = conflict.onAC ? L10n.t("接电源时", "On AC power")
+                                   : L10n.t("使用电池时", "On battery")
+        return L10n.t("\(prefix)，macOS 设为 \(conflict.displaySleepMinutes) 分钟关闭显示器，LockKeeper 会自动覆盖。",
+                      "\(prefix), macOS sleeps the display after \(conflict.displaySleepMinutes) min — overridden automatically.")
+    }
+
+    private func autoOverrideBannerDetail(_ conflict: DisplaySleepConflict) -> String {
+        if conflict.lockMinutes == 0 {
+            return L10n.t("「从不锁屏」生效期间显示器会保持亮屏（直到你手动锁屏）。",
+                          "The display stays on while never-lock is active (until you lock manually).")
+        }
+        let dur = Policy.idleMinutesLabel(conflict.lockMinutes)
+        return L10n.t("显示器会保持亮屏直到 \(dur)锁屏触发（播放视频或会议时不打断）。",
+                      "Stays on until the \(dur) lock fires (never interrupts video or meetings).")
     }
 
     private func conflictBannerTitle(_ conflict: DisplaySleepConflict) -> String {

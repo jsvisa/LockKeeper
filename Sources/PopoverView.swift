@@ -5,7 +5,7 @@
 //   [source subtitle / override countdown]
 //   [6 quick-adjust pills -> 1-click temporary override]
 //   [override controls row (duration picker + resume)]
-//   [displaysleep conflict strip (only when conflicting)]
+//   [display-sleep override note (or amber warning when it failed)]
 //   [Keep Awake row + paused badge + duration chips]
 //   [footer: Lock Now · Settings · Quit]
 
@@ -96,9 +96,18 @@ struct PopoverView: View {
                 .transition(.opacity)
             }
 
+            // macOS displaysleep shorter than the lock timer: LockKeeper
+            // overrides it automatically and says so in one quiet line. Only
+            // when even that failed does the amber warning (with the system
+            // settings shortcut) take over.
             if let conflict = app.currentDisplaySleepConflict(now: now) {
-                conflictStrip(conflict)
-                .transition(.opacity)
+                if app.displayOverrideState == .failed {
+                    conflictStrip(conflict)
+                        .transition(.opacity)
+                } else if app.displayOverrideState == .active {
+                    overrideNote(conflict)
+                        .transition(.opacity)
+                }
             }
         }
     }
@@ -130,7 +139,7 @@ struct PopoverView: View {
     }
 
     private func subtitleText(now: Date, overrideMinutes: Int?) -> Text {
-        if let override = overrideMinutes {
+        if overrideMinutes != nil {
             let remain: String
             if let exp = config.overrideExpiresAt {
                 remain = L10n.t("剩 \(Policy.remainingLabel(until: exp, now: now))",
@@ -263,6 +272,31 @@ struct PopoverView: View {
         }
     }
 
+    /// Quiet one-line note while LockKeeper is overriding a shorter macOS
+    /// displaysleep: informational, not a warning — nothing needs fixing.
+    private func overrideNote(_ conflict: DisplaySleepConflict) -> some View {
+        let text = conflict.lockMinutes == 0
+            ? L10n.t("已覆盖 macOS 的 \(conflict.displaySleepMinutes) 分钟息屏，不锁屏期间保持亮屏",
+                     "Overrides macOS's \(conflict.displaySleepMinutes) min display sleep while never-lock is active")
+            : L10n.t("已覆盖 macOS 的 \(conflict.displaySleepMinutes) 分钟息屏，锁屏前保持亮屏",
+                     "Overrides macOS's \(conflict.displaySleepMinutes) min display sleep until lock fires")
+        return HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .padding(.top, 1.5)
+            Text(text)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Amber warning for the rare case that the override could not start:
+    /// macOS will turn the display off early, so the system setting is the
+    /// only fix left.
     private func conflictStrip(_ conflict: DisplaySleepConflict) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -412,8 +446,11 @@ struct PopoverView: View {
     private var footer: some View {
         HStack(spacing: 6) {
             Button {
-                Policy.lockScreenNow()
-                AppDelegate.shared?.closePopover()
+                if let delegate = AppDelegate.shared {
+                    delegate.lockNow()
+                } else {
+                    Policy.lockScreenNow()
+                }
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "lock.fill")

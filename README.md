@@ -21,7 +21,7 @@
 | ![popover en](docs/screenshots/popover-en.png) | ![settings en](docs/screenshots/settings-en.png) |
 | ![popover zh](docs/screenshots/popover-zh.png) | ![settings zh](docs/screenshots/settings-zh.png) |
 
-| Temporary override active (amber pill, conflict strip, paused badge) |
+| Temporary override active (amber pill, display-sleep override note, paused badge) |
 |---|
 | ![popover override en dark](docs/screenshots/popover-override-en.png) |
 
@@ -66,7 +66,7 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 - ⏸ **Temporary override**: lock in 2 minutes before stepping away — or never lock during a meeting. Overrides auto-revert after 1h / 2h / 4h / at the end of the current day or night period, or stay until resumed; the icon and popover always show what is governing right now
 - 🚀 **Keep awake with timers**: the system stays awake (background work + network keep running) while the screen still locks on schedule — backed by `caffeinate -i -w <pid>`, crash-safe, no orphan processes. Optional 1h/2h/5h/8h timers turn it off automatically
 - 🪫 **Battery guards**: keep-awake pauses while on battery at or below a threshold (default 10%, adjustable 5–50%), and optionally while the display is off *and* the network is down so the Mac can actually sleep when you are away
-- ⚠️ **Lock-chain conflict detection**: reads `pmset -g custom` and warns when macOS would turn the display off earlier than your lock schedule (the display sleep leads straight to the lock), with a button that opens the system Lock Screen settings
+- 🖥 **Automatic display-sleep override**: reads `pmset -g custom` and, whenever macOS's `displaysleep` is shorter than your lock timer (or while never-lock is active), holds an idle-gated `PreventUserIdleDisplaySleep` IOKit assertion until your timer elapses, then releases it and locks the screen itself (skipping the lock if video playback or a meeting holds its own display assertion). Falls back to an amber warning + System Settings shortcut only if acquiring the assertion fails
 - 🌙 **Bilingual**: English and 简体中文, follows the system language
 - 💻 **Start at Login**: one toggle — installs a per-user launchd agent (login start + crash auto-restart)
 - 🪶 **Featherweight**: pure AppKit/SwiftUI — no Sparkle, no third-party dependencies, no admin rights, ~20 MB idle
@@ -135,7 +135,7 @@ That runs `swift build -c release`, ad-hoc signs, installs to `~/Applications`, 
 swift test
 ```
 
-Unit tests cover the scheduling matrix (day/night boundaries, wrapped windows, power-source branches, disabled state), the temporary override (activation, expiry, end-of-period boundaries incl. windows that wrap midnight), keep-awake timers and pause decisions (screens/offline, low battery), the `pmset -g batt` and `pmset -g custom` parsing plus lock-chain conflict detection, duration labels, and the menu bar glyph mapping. Tests and `--render-previews` both run against a process-local in-memory defaults store — they never read or write the real `com.lockkeeper` settings, the debug log, the screensaver idle time, or `caffeinate`. Tests run in CI on every push.
+Unit tests cover the scheduling matrix (day/night boundaries, wrapped windows, power-source branches, disabled state), the temporary override (activation, expiry, end-of-period boundaries incl. windows that wrap midnight), keep-awake timers and pause decisions (screens/offline, low battery), the `pmset -g batt` and `pmset -g custom` parsing, the idle-gated display-sleep override decision and controller lifecycle (fail-safe timeout renewal, lock verification/retries, external assertion deferral, failure recovery), duration labels, and the menu bar glyph mapping. Tests and `--render-previews` both run against a process-local in-memory defaults store — they never read or write the real `com.lockkeeper` settings, the debug log, the screensaver idle time, or `caffeinate`. Tests run in CI on every push.
 
 ### Menu bar
 
@@ -159,6 +159,8 @@ Every 30 seconds the app computes the desired screen-saver idle timeout from the
 
 Keep awake holds a system-sleep assertion through a child `caffeinate -i -w <pid>` process; a duration timer (or the popover toggle) ends it, and guards pause it without killing the configuration. The power source is re-read every 30 s and also immediately via the persistent `IOPSNotificationCreateRunLoopSource` callback (armed once at launch), so switching to battery re-locks immediately, not on the next tick.
 
+When macOS's `displaysleep` is shorter than the effective lock timer (or while never-lock is active), LockKeeper automatically overrides it without admin rights by holding an idle-gated `PreventUserIdleDisplaySleep` IOKit assertion (with a kernel-enforced fail-safe timeout so a hung process can never pin the display on). Once user idle time reaches the configured lock timer, LockKeeper drops the assertion and locks the screen via `SACLockScreenImmediate` — deferring while another app (e.g. video playback or a call) holds its own display-sleep assertion, and dropping immediately on manual lock (`⌃⌘Q` / Lock Now) or lid close so the lock screen dims normally.
+
 > ⚠️ macOS note: on recent macOS releases `pmset` moved from `/usr/sbin` to `/usr/bin`; LockKeeper resolves the binary at startup, so both layouts work.
 
 ## 中文说明
@@ -178,7 +180,7 @@ Keep awake holds a system-sleep assertion through a child `caffeinate -i -w <pid
 
 单击图标打开 Control Center 风格的 popover：当前锁屏时间一目了然，一键切换临时 override（`2m 5m 15m 30m 1h 不锁`），keep awake 开关与时长（一直 / 1h / 2h / 5h / 8h）带剩余时间倒计时，底部是立即锁屏（等同系统自带的 `⌃⌘Q`）、设置与退出；Option+点击或右键图标可直接切换 keep awake。
 
-设置窗口里有场景预设（日常办公 20·5·10 / 外勤安全 5·2·5 / 宅家宽松 60·15·30）、24 小时日/夜条，以及 display sleep 冲突检测——当 macOS 的「关闭显示器」早于这里的锁屏配置时给出琥珀色提醒，并可一键打开系统 Lock Screen 设置。
+设置窗口里有场景预设（日常办公 20·5·10 / 外勤安全 5·2·5 / 宅家宽松 60·15·30）、24 小时日/夜条，以及 display sleep 自动覆盖——当 macOS 的「关闭显示器」短于这里的锁屏配置时，LockKeeper 会通过按 idle time 门控的 `PreventUserIdleDisplaySleep` IOKit assertion 自动覆盖系统息屏（带内核超时 fail-safe），等闲置到达设定时长后释放 assertion 并主动锁屏（播放视频或会议时不打断）；仅在 assertion 创建失败时才 fallback 为琥珀色提醒并提供打开系统 Lock Screen 设置的按钮。
 
 临时 override：出门前点 `2m`，两分钟后锁屏；开会时点「不锁」，可选 1h / 2h / 4h / 到本时段结束 / 手动几种自动恢复方式，到期自动回到日程，菜单栏图标全程如实反映当前由哪条规则接管。
 

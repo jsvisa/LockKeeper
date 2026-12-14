@@ -707,6 +707,101 @@ final class PolicyTests: XCTestCase {
                        "night rule beats the 5m battery rule in its group")
     }
 
+    // MARK: display-sleep override decision (pure)
+
+    func testDisplayOverrideNeeded() {
+        XCTAssertTrue(Policy.displayOverrideNeeded(effectiveIdleSeconds: 30 * 60, displaySleepMinutes: 5),
+                      "displaysleep cuts the 30-min lock short")
+        XCTAssertFalse(Policy.displayOverrideNeeded(effectiveIdleSeconds: 20 * 60, displaySleepMinutes: 20),
+                       "equal: stock macOS still locks in time")
+        XCTAssertFalse(Policy.displayOverrideNeeded(effectiveIdleSeconds: 20 * 60, displaySleepMinutes: 60))
+        XCTAssertFalse(Policy.displayOverrideNeeded(effectiveIdleSeconds: 20 * 60, displaySleepMinutes: 0),
+                       "display never sleeps")
+        XCTAssertFalse(Policy.displayOverrideNeeded(effectiveIdleSeconds: 20 * 60, displaySleepMinutes: nil),
+                       "pmset value unknown: leave stock behaviour alone")
+        XCTAssertTrue(Policy.displayOverrideNeeded(effectiveIdleSeconds: 0, displaySleepMinutes: 5),
+                      "never-lock: display sleep leads straight to the lock chain")
+        XCTAssertFalse(Policy.displayOverrideNeeded(effectiveIdleSeconds: 0, displaySleepMinutes: 0))
+    }
+
+    private func overrideAction(target: Int, displaysleep: Int? = 5, idle: Double,
+                                locked: Bool = false, asleep: Bool = false,
+                                holding: Bool = false, gaveUp: Bool = false) -> DisplayOverrideAction {
+        Policy.displayOverrideAction(effectiveIdleSeconds: target, displaySleepMinutes: displaysleep,
+                                     idleSeconds: idle, screenLocked: locked, screensAsleep: asleep,
+                                     wasHoldingAssertion: holding, gaveUpLocking: gaveUp)
+    }
+
+    // The regression this override fixes: a 5-min displaysleep used to turn
+    // the display (and the lock chain) off 25 min before a 30-min lock timer.
+    func testDisplayOverrideHoldsUntilTargetThenLocks() {
+        XCTAssertEqual(overrideAction(target: 1800, idle: 12), .hold(recheckIn: 1788))
+        XCTAssertEqual(overrideAction(target: 1800, idle: 1799.2, holding: true), .hold(recheckIn: 1.0),
+                       "just short of the target: one more second, never a 0 s spin")
+        XCTAssertEqual(overrideAction(target: 1800, idle: 1800, holding: true), .releaseAndLock)
+        XCTAssertEqual(overrideAction(target: 1800, idle: 5000, holding: false), .releaseAndLock,
+                       "e.g. launched or woken with idle already past the target")
+    }
+
+    func testDisplayOverrideReleaseCases() {
+        // A locked or sleeping screen is never kept backlit, whatever the idle.
+        XCTAssertEqual(overrideAction(target: 1800, idle: 100, locked: true), .release)
+        XCTAssertEqual(overrideAction(target: 1800, idle: 1800, locked: true, holding: true), .release,
+                       "locked beats release-and-lock: nothing left to lock")
+        XCTAssertEqual(overrideAction(target: 1800, idle: 100, asleep: true, holding: true), .release)
+        // Locking already failed too often for this idle stretch: stay
+        // released so stock display sleep takes over.
+        XCTAssertEqual(overrideAction(target: 1800, idle: 1800, gaveUp: true), .release)
+    }
+
+    func testDisplayOverrideNeverLockHoldsWhileUnlocked() {
+        XCTAssertEqual(overrideAction(target: 0, idle: 99_999, holding: true), .hold(recheckIn: nil))
+        // Without a finite displaysleep there is nothing to override.
+        XCTAssertEqual(overrideAction(target: 0, displaysleep: 0, idle: 10), .release)
+        XCTAssertEqual(overrideAction(target: 0, displaysleep: nil, idle: 10), .release)
+    }
+
+    // On the stock path (displaysleep >= lock timer) LockKeeper never locks
+    // by itself — the screen saver timer does. The one exception: it was
+    // holding for a longer target that just shortened below the idle time.
+    func testDisplayOverrideNeverLocksWhenNotNeeded() {
+        XCTAssertEqual(overrideAction(target: 1200, displaysleep: 30, idle: 99_999), .release)
+        XCTAssertEqual(overrideAction(target: 1200, displaysleep: nil, idle: 99_999), .release)
+        XCTAssertEqual(overrideAction(target: 1200, displaysleep: 30, idle: 1500, holding: true),
+                       .releaseAndLock, "override expired at idle 25 min back onto a 20-min schedule")
+        XCTAssertEqual(overrideAction(target: 1200, displaysleep: 30, idle: 300, holding: true), .release,
+                       "user is active: just drop the assertion")
+        XCTAssertEqual(overrideAction(target: 1200, displaysleep: 30, idle: 1500, holding: false), .release)
+    }
+
+    // Live smoke test of the two idle sources (IOHIDSystem / CGEventSource):
+    // both must be readable from an unprivileged process and never negative.
+    func testUserIdleSecondsIsReadable() {
+        XCTAssertGreaterThanOrEqual(Policy.userIdleSeconds(), 0)
+        XCTAssertLessThan(Policy.userIdleSeconds(), 60 * 60 * 24 * 365)
+    }
+
+    func testToolTipNamesActiveDisplayOverride() {
+        let prev = L10n.overrideLanguage
+        L10n.overrideLanguage = false
+        defer { L10n.overrideLanguage = prev }
+
+        let app = AppState(config: makeConfig())
+        app.onAC = true
+        app.displaySleepAC = 60
+        app.displayOverrideState = .active
+        XCTAssertFalse(app.toolTipText().contains("5"), "no conflict: no override line")
+
+        app.displaySleepAC = 5
+        app.displayOverrideState = .inactive
+        XCTAssertFalse(app.toolTipText().contains("display sleep"),
+                       "inactive state must not claim an override is running")
+        app.displayOverrideState = .active
+        XCTAssertTrue(app.toolTipText().contains("overriding macOS 5 min display sleep"))
+        app.displayOverrideState = .failed
+        XCTAssertTrue(app.toolTipText().contains("override not running"))
+    }
+
     // MARK: short duration labels
 
     func testShortDurationLabel() {

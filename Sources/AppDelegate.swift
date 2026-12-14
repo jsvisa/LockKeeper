@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         expireTimers()
         appState.screensAsleep = Policy.areScreensAsleep()
         refreshPower()
+        appState.clearOverrideIfMatchingSchedule()
         refreshDisplaySleep()
         // Seed from the system's live idle value so the first applyPolicy
         // only writes when we actually differ (a failed read keeps the -1

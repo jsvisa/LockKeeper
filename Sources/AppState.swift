@@ -184,11 +184,27 @@ final class AppState: ObservableObject {
 
     /// Activates a temporary override immediately, using the configured
     /// duration preset. `minutes == 0` means temporarily never lock.
+    /// Choosing the timeout the schedule already produces resumes the
+    /// schedule (clearing any active override) instead of creating a
+    /// redundant "Temp 30m (Schedule: 30 min)" state.
     func activateOverride(minutes: Int, now: Date = Date()) {
+        if minutes == scheduleMinutes(now: now) {
+            cancelOverride()
+            return
+        }
         config.overrideIdleMinutes = minutes
         applyOverrideDuration(now: now)
         Policy.debugLog("override activated: \(minutes) min, expiresAt \(String(describing: config.overrideExpiresAt))")
         syncNow()
+    }
+
+    /// Clears an active override after an explicit schedule edit makes the
+    /// current schedule match it (never called on power/period transitions,
+    /// so unplugging AC never discards a live override).
+    func clearOverrideIfMatchingSchedule(now: Date = Date()) {
+        guard let active = Policy.activeOverrideMinutes(config: config, now: now),
+              active == scheduleMinutes(now: now) else { return }
+        cancelOverride()
     }
 
     /// Changing the revert preset while an override is live re-arms its

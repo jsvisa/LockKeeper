@@ -189,12 +189,12 @@ struct PopoverView: View {
 
     private func pillButton(_ value: Int, now: Date, overrideMinutes: Int?) -> some View {
         let isSelected = overrideMinutes == value
+        let isScheduleMatch = app.scheduleMinutes(now: now) == value
         // The outline + dot mark "this pill equals the schedule" — only
         // meaningful when a schedule is actually driving the timeout.
-        let matchesSchedule = config.enabled && overrideMinutes == nil
-            && app.scheduleMinutes(now: now) == value
+        let matchesSchedule = config.enabled && overrideMinutes == nil && isScheduleMatch
         return Button {
-            if isSelected {
+            if isSelected || isScheduleMatch {
                 app.cancelOverride()
             } else {
                 app.activateOverride(minutes: value)
@@ -226,11 +226,30 @@ struct PopoverView: View {
         }
         .buttonStyle(.plain)
         .hoverHighlight(cornerRadius: 7)
-        .help(isSelected
-              ? L10n.t("取消临时覆盖，恢复日程", "Cancel the override and resume the schedule")
-              : value == 0
-              ? L10n.t("临时不锁屏", "Temporarily never lock")
-              : L10n.t("临时锁屏 \(pillLabel(value))", "Temporarily lock after \(pillLabel(value))"))
+        .help(pillHelpText(value, isSelected: isSelected,
+                           isScheduleMatch: isScheduleMatch,
+                           overrideActive: overrideMinutes != nil))
+    }
+
+    private func pillHelpText(_ value: Int, isSelected: Bool,
+                              isScheduleMatch: Bool, overrideActive: Bool) -> String {
+        if isSelected {
+            return L10n.t("取消临时覆盖，恢复日程", "Cancel the override and resume the schedule")
+        }
+        if isScheduleMatch {
+            if overrideActive {
+                return config.enabled
+                    ? L10n.t("恢复日程（\(pillLabel(value))）", "Resume schedule (\(pillLabel(value)))")
+                    : L10n.t("取消临时覆盖，恢复不锁屏", "Cancel override (schedule off)")
+            }
+            return config.enabled
+                ? L10n.t("当前日程即为 \(pillLabel(value))", "Already active via schedule")
+                : L10n.t("日程已停用（不自动锁屏）", "Schedule is already off")
+        }
+        if value == 0 {
+            return L10n.t("临时不锁屏", "Temporarily never lock")
+        }
+        return L10n.t("临时锁屏 \(pillLabel(value))", "Temporarily lock after \(pillLabel(value))")
     }
 
     // Override controls: how long the override lasts + manual resume.
@@ -277,9 +296,9 @@ struct PopoverView: View {
     private func overrideNote(_ conflict: DisplaySleepConflict) -> some View {
         let text = conflict.lockMinutes == 0
             ? L10n.t("已覆盖 macOS 的 \(conflict.displaySleepMinutes) 分钟息屏，不锁屏期间保持亮屏",
-                     "Overrides macOS's \(conflict.displaySleepMinutes) min display sleep while never-lock is active")
+                     "Overrides macOS \(conflict.displaySleepMinutes) min display sleep (never-lock)")
             : L10n.t("已覆盖 macOS 的 \(conflict.displaySleepMinutes) 分钟息屏，锁屏前保持亮屏",
-                     "Overrides macOS's \(conflict.displaySleepMinutes) min display sleep until lock fires")
+                     "Overrides macOS \(conflict.displaySleepMinutes) min display sleep until lock")
         return HStack(alignment: .top, spacing: 6) {
             Image(systemName: "info.circle")
                 .font(.system(size: 10))

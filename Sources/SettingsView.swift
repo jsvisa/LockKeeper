@@ -49,6 +49,12 @@ struct SettingsView: View {
         // Width fixed; height is managed by the hosting window (clamped to
         // the screen) and the form scrolls when the content is taller.
         .frame(width: 500)
+        // If an explicit schedule edit makes the active schedule equal the
+        // live temporary override, drop the now-redundant override.
+        .onChange(of: config.enabled) { _ in app.clearOverrideIfMatchingSchedule() }
+        .onChange(of: config.acIdleMinutes) { _ in app.clearOverrideIfMatchingSchedule() }
+        .onChange(of: config.batteryIdleMinutes) { _ in app.clearOverrideIfMatchingSchedule() }
+        .onChange(of: config.nightIdleMinutes) { _ in app.clearOverrideIfMatchingSchedule() }
     }
 
     // MARK: section 1 — live status banner

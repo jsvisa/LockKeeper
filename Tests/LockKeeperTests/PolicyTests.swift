@@ -276,6 +276,57 @@ final class PolicyTests: XCTestCase {
         XCTAssertNil(c.overrideExpiresAt)
     }
 
+    // Selecting the timeout the schedule already produces must stay on
+    // schedule (or cancel a different live override) instead of creating a
+    // redundant "Temp 30m (Schedule: 30 min)" state.
+    func testActivateOverrideMatchingScheduleResumesSchedule() {
+        let c = makeConfig(ac: 30, battery: 5, night: 10)
+        let app = AppState(config: c)
+        app.onAC = true
+        let noon = date(hour: 12)
+
+        app.activateOverride(minutes: 30, now: noon)
+        XCTAssertNil(c.overrideIdleMinutes, "already 30m via schedule: no temp override")
+        XCTAssertNil(c.overrideExpiresAt)
+
+        app.activateOverride(minutes: 5, now: noon)
+        XCTAssertEqual(c.overrideIdleMinutes, 5)
+
+        app.activateOverride(minutes: 30, now: noon)
+        XCTAssertNil(c.overrideIdleMinutes, "clicking the schedule value clears the active override")
+        XCTAssertNil(c.overrideExpiresAt)
+    }
+
+    func testActivateOverrideZeroWhenScheduleDisabledStaysOff() {
+        let c = makeConfig(enabled: false)
+        let app = AppState(config: c)
+        let noon = date(hour: 12)
+
+        app.activateOverride(minutes: 0, now: noon)
+        XCTAssertNil(c.overrideIdleMinutes, "schedule is already off: no Temp Off")
+
+        app.activateOverride(minutes: 5, now: noon)
+        XCTAssertEqual(c.overrideIdleMinutes, 5)
+
+        app.activateOverride(minutes: 0, now: noon)
+        XCTAssertNil(c.overrideIdleMinutes, "clicking Off clears the temp override back to schedule off")
+    }
+
+    func testClearOverrideIfMatchingSchedule() {
+        let c = makeConfig(ac: 20, battery: 5, night: 10)
+        let app = AppState(config: c)
+        app.onAC = true
+        let noon = date(hour: 12)
+
+        app.activateOverride(minutes: 30, now: noon)
+        app.clearOverrideIfMatchingSchedule(now: noon)
+        XCTAssertEqual(c.overrideIdleMinutes, 30, "still differs from the 20m schedule")
+
+        c.acIdleMinutes = 30
+        app.clearOverrideIfMatchingSchedule(now: noon)
+        XCTAssertNil(c.overrideIdleMinutes, "schedule now matches: redundant override dropped")
+    }
+
     // MARK: changing the revert preset while an override is live (bugfix)
 
     // 2h -> 1h: the live expiry must re-arm from NOW, not stay at the old

@@ -21,6 +21,9 @@ enum PreviewRenderer {
         // Deterministic login-item toggle (the real machine's LaunchAgents
         // state must not leak into the snapshots).
         LoginItem.previewOverrideEnabled = true
+        // No network or update flow from a snapshot render: the About row
+        // stays in its "never checked" state.
+        Updater.networkingEnabled = false
 
         // Popover: base, override, and edge-case variants.
         renderPopover(lang: true, dark: false, variant: .base,
@@ -74,6 +77,7 @@ enum PreviewRenderer {
 
         L10n.overrideLanguage = nil
         LoginItem.previewOverrideEnabled = nil
+        Updater.networkingEnabled = true
         print("previews written to \(outputDir)")
     }
 

@@ -70,6 +70,7 @@ KeepingYouAwake is great software — LockKeeper simply covers the part it doesn
 - 🔍 **Names what keeps the screen lit**: every 30 s LockKeeper reads the system's power assertions and, when *another* app holds a display-sleep or idle-sleep assertion for 5+ minutes (a leaked screen capture, a video call, a third-party keep-awake tool, a script's `caffeinate`), puts an amber dot on the menu bar icon, adds a line to the tooltip, and lists the culprits with how long they have held it in the popover. LockKeeper's own override and its own `caffeinate` are never reported
 - 🌙 **Bilingual**: English and 简体中文, follows the system language
 - 💻 **Start at Login**: one toggle — installs a per-user launchd agent (login start + crash auto-restart)
+- ✅ **In-app updates**: Settings → About shows the running version and checks GitHub Releases (automatically when the window opens, or on demand). An available update downloads the seal-verified zip from the same mirror Homebrew uses, replaces the bundle and relaunches — still no Sparkle, just URLSession + `codesign` verification
 - 🪶 **Featherweight**: pure AppKit/SwiftUI — no Sparkle, no third-party dependencies, no admin rights, ~20 MB idle
 
 ## Install via Homebrew
@@ -85,6 +86,18 @@ To skip that prompt, use the installer script instead: curl + unzip set no quara
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jsvisa/LockKeeper/main/scripts/install-release.sh | bash
 ```
+
+### Updating
+
+Three routes, all downloading the same checksum-verified zip from the [tap mirror](https://github.com/jsvisa/homebrew-tap/tree/main/dist):
+
+| Installed via | Update how |
+|---|---|
+| anything | **Settings → About → 检查更新 / Check for Updates**, then **立即更新 / Update Now** — the app downloads the new build, verifies the code seal and the version, quits, swaps the bundle and relaunches (the launchd Start-at-Login agent stays intact; a normal quit keeps it from restarting the old copy) |
+| Homebrew cask | `brew upgrade --cask jsvisa/tap/lockkeeper` (the About section says when the running copy is Homebrew-managed) |
+| installer script | re-run the `install-release.sh` one-liner above |
+
+The in-app updater refuses to run when it cannot write the bundle (e.g. `/Applications` without admin rights) or when the downloaded zip fails `codesign -v --strict` / carries a version different from the release tag — it says so in the About section instead of touching the install.
 
 ## First launch & signing
 
@@ -196,6 +209,16 @@ Homebrew 会给下载的 cask 打 quarantine 属性（已不再有 `--no-quarant
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jsvisa/LockKeeper/main/scripts/install-release.sh | bash
 ```
+
+### 更新
+
+三条更新路径，下载的都是同一个经校验的发布包（[tap 镜像](https://github.com/jsvisa/homebrew-tap/tree/main/dist)）：
+
+- **应用内更新**：设置 → 关于 → 「检查更新」（窗口打开时也会自动检查一次），发现新版本后点「立即更新」——应用会下载新包、校验签名与版本号、退出后替换 bundle 并自动重启（「登录时启动」的 launchd agent 不受影响，正常退出不会触发旧副本重启）；
+- **Homebrew 安装**：`brew upgrade --cask jsvisa/tap/lockkeeper`（当运行中的副本由 Homebrew 管理时，关于区域会给出提示）；
+- **安装脚本**：重新执行上面的 `install-release.sh` 一行命令。
+
+应用内更新在无法写入 bundle 所在目录（如无管理员权限的 `/Applications`）、或下载包签名校验/版本号不符时会直接中止并在「关于」里说明原因，不会动现有安装。
 
 **签名说明**：发布包是 ad-hoc 签名（没有 Apple Developer ID，未经 notarization）。用 `brew install --cask` 安装、或用浏览器下载 zip 再解压，首次启动会被拦截：
 

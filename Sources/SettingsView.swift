@@ -3,9 +3,10 @@
 // Sections: live status banner (+ display-sleep override banner), auto-lock
 // schedule (scenario presets, 24-hour day/night bar, whole-hour daytime
 // window, curated idle pickers), keep awake (guards + battery threshold),
-// and general (menu bar timer, start at login). The natural height of all
-// four sections exceeds most screens; the window hosts this view with a
-// clamped height and the grouped form scrolls inside.
+// general (menu bar timer, start at login), and about (running version +
+// update check/install via Updater). The natural height of all five sections
+// exceeds most screens; the window hosts this view with a clamped height and
+// the grouped form scrolls inside.
 
 import AppKit
 import SwiftUI
@@ -14,6 +15,8 @@ struct SettingsView: View {
     @ObservedObject var app: AppState
     @ObservedObject var config: Config
     @State private var startAtLogin = LoginItem.isEnabled()
+    // Version display + update check (auto-checks once on window open).
+    @StateObject private var updater = Updater()
 
     init(app: AppState = .shared) {
         self.app = app
@@ -44,8 +47,13 @@ struct SettingsView: View {
             Section(L10n.t("通用", "General")) {
                 generalSection
             }
+
+            Section(L10n.t("关于", "About")) {
+                aboutSection
+            }
         }
         .formStyle(.grouped)
+        .onAppear { updater.autoCheckIfNeeded() }
         // Width fixed; height is managed by the hosting window (clamped to
         // the screen) and the form scrolls when the content is taller.
         .frame(width: 500)
@@ -494,6 +502,130 @@ struct SettingsView: View {
                     "Starts at login; relaunches after a crash, stays quit after a normal quit."))
             .font(.footnote)
             .foregroundStyle(.secondary)
+    }
+
+    // MARK: section 5 — about (version + update check)
+
+    @ViewBuilder
+    private var aboutSection: some View {
+        HStack(spacing: 8) {
+            Text(L10n.t("版本", "Version"))
+            Spacer(minLength: 0)
+            Text(AppVersion.current)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+
+        updateRow
+
+        if case .available = updater.state {
+            HStack(spacing: 8) {
+                Text(L10n.t("下载自发布镜像并校验签名，替换后自动重启。",
+                            "Downloads from the release mirror, verifies the seal, relaunches."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button(L10n.t("查看发布页", "Release page")) {
+                    if let url = updater.releasePageURL { NSWorkspace.shared.open(url) }
+                }
+                .controlSize(.small)
+            }
+        }
+
+        if Updater.isHomebrewManaged {
+            Text(L10n.t("提示：此副本由 Homebrew 管理，也可运行 brew upgrade --cask jsvisa/tap/lockkeeper 更新。",
+                        "Tip: this copy is Homebrew-managed — brew upgrade --cask jsvisa/tap/lockkeeper updates it too."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// One row per state: what is happening on the left, the single matching
+    /// action on the right (mirrors the live-status rows' label/aux layout).
+    @ViewBuilder
+    private var updateRow: some View {
+        HStack(spacing: 8) {
+            switch updater.state {
+            case .idle:
+                Text(lastCheckedLabel)
+                Spacer(minLength: 0)
+                Button(L10n.t("检查更新", "Check for Updates")) { updater.check() }
+                    .controlSize(.small)
+            case .checking:
+                ProgressView()
+                    .controlSize(.small)
+                Text(L10n.t("正在检查更新…", "Checking for updates…"))
+                Spacer(minLength: 0)
+            case .upToDate:
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                    Text(L10n.t("已是最新版本", "Up to date"))
+                }
+                Spacer(minLength: 0)
+                Button(L10n.t("再次检查", "Re-check")) { updater.check() }
+                    .controlSize(.small)
+            case .available(let latest):
+                Text(L10n.t("发现新版本 \(latest)（当前 \(AppVersion.current)）",
+                            "New version \(latest) available (current \(AppVersion.current))"))
+                    .font(.callout.weight(.medium))
+                Spacer(minLength: 0)
+                Button(L10n.t("立即更新", "Update Now")) { updater.installUpdate() }
+                    .controlSize(.small)
+            case .downloading:
+                ProgressView()
+                    .controlSize(.small)
+                Text(L10n.t("正在下载新版本…", "Downloading update…"))
+                Spacer(minLength: 0)
+            case .installing:
+                ProgressView()
+                    .controlSize(.small)
+                Text(L10n.t("正在校验并替换应用，即将自动重启…",
+                            "Verifying and replacing the app, restarting shortly…"))
+                Spacer(minLength: 0)
+            case .failed(let failure):
+                Text(failureText(failure))
+                    .foregroundStyle(amber)
+                Spacer(minLength: 0)
+                Button(L10n.t("重试", "Retry")) { updater.check() }
+                    .controlSize(.small)
+            }
+        }
+        .font(.callout)
+    }
+
+    private var lastCheckedLabel: String {
+        guard let at = updater.lastChecked else {
+            return L10n.t("尚未检查过更新", "Never checked for updates")
+        }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        let rel = formatter.localizedString(for: at, relativeTo: Date())
+        return L10n.t("上次检查：\(rel)", "Last checked: \(rel)")
+    }
+
+    private func failureText(_ failure: Updater.Failure) -> String {
+        switch failure {
+        case .network:
+            L10n.t("检查失败：网络不可用或超时。", "Check failed: network unavailable or timed out.")
+        case .malformed:
+            L10n.t("检查失败：GitHub API 响应格式异常。", "Check failed: unexpected GitHub API response.")
+        case .badResponse(let code):
+            L10n.t("检查失败：GitHub API 返回 \(code)。", "Check failed: GitHub API returned \(code).")
+        case .badTag(let tag):
+            L10n.t("检查失败：无法识别版本号 \(tag)。", "Check failed: unrecognizable version tag \(tag).")
+        case .notAppBundle:
+            L10n.t("无法自动更新：当前不是从 .app 包运行的。", "Cannot self-update: not running from an .app bundle.")
+        case .notWritable:
+            L10n.t("无法自动更新：应用所在目录没有写权限。", "Cannot self-update: the app folder is not writable.")
+        case .downloadFailed:
+            L10n.t("下载失败，请稍后重试或从发布页手动下载。", "Download failed — retry later or use the release page.")
+        case .verifyFailed:
+            L10n.t("校验失败：下载包签名无效，已中止更新。", "Verification failed: invalid code seal, update aborted.")
+        case .versionMismatch:
+            L10n.t("校验失败：下载版本与发布版本不一致，已中止更新。", "Verification failed: downloaded version mismatch, update aborted.")
+        }
     }
 }
 

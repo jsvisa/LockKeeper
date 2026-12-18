@@ -459,6 +459,11 @@ struct PopoverView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Text(L10n.t("提示：右键或 Option+点击菜单栏图标可一键切换。",
+                                "Tip: Right-click or Option-click the menu bar icon to toggle."))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 Toggle("", isOn: Binding(

@@ -165,6 +165,8 @@ final class AppState: ObservableObject {
         if let blockers = sleepBlockersStatusLine(now: now) {
             lines.append(blockers)
         }
+        lines.append(L10n.t("右键或 Option+点击图标：一键切换保持唤醒",
+                            "Right-click or Option-click the icon: toggle Keep Awake"))
         return lines.joined(separator: "\n")
     }
 

@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         applyPolicy(onAC: appState.onAC)
         syncKeepAwake(power: (appState.onAC, appState.batteryPercent))
         syncDisplayOverride()
+        refreshSleepBlockers()
         updateIcon()
 
         // One async probe per tick feeds both the lock schedule and the
@@ -229,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // ~250 ms of click-to-popover delay. The async probe re-applies
         // policy, so a power source that changed while closed is caught.
         expireTimers()
+        refreshSleepBlockers()
         updateIcon()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -500,7 +502,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // flicker or reset the button. isDark is part of the signature: with the
     // timer label hidden, glyph and colorKey alone cannot distinguish the
     // menu bar's dark vs light glyph palettes.
-    private var lastIconSignature: (glyph: String, isDark: Bool, title: String, colorKey: String, toolTip: String)?
+    private var lastIconSignature: (glyph: String, isDark: Bool, title: String, colorKey: String,
+                                     toolTip: String, badge: Bool)?
 
     func updateIcon() {
         guard let button = statusItem?.button else { return }
@@ -525,14 +528,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let toolTip = appState.toolTipText(now: now)
 
-        let signature = (glyph: name, isDark: isDark, title: title, colorKey: colorKey, toolTip: toolTip)
+        // Amber dot while another app keeps the display lit: that is what
+        // stops the screen from turning off or locking, and the one thing
+        // LockKeeper's own timer cannot fix.
+        let badge = !appState.displayBlockers.isEmpty
+        let signature = (glyph: name, isDark: isDark, title: title, colorKey: colorKey,
+                         toolTip: toolTip, badge: badge)
         if let last = lastIconSignature, last == signature { return }
         lastIconSignature = signature
 
-        button.image = set[name]
+        let base = set[name]
             ?? Self.glyphsDark[name]
             ?? Self.glyphsLight[name]
             ?? fallbackSymbol(autoLockActive: autoLockActive, state: state)
+        button.image = badge ? base.map { Self.badged($0, dark: isDark) } : base
 
         button.imagePosition = config.showTimerInMenuBar ? .imageLeading : .imageOnly
         if config.showTimerInMenuBar {
@@ -551,6 +560,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.attributedTitle = NSAttributedString(string: "")
         }
         button.toolTip = toolTip
+    }
+
+    /// Copy of a menu bar glyph with a small amber dot at its top-right.
+    static func badged(_ image: NSImage, dark: Bool) -> NSImage {
+        let size = image.size
+        let out = NSImage(size: size, flipped: false) { rect in
+            image.draw(in: rect)
+            let d: CGFloat = 7
+            let dot = NSRect(x: rect.maxX - d, y: rect.maxY - d, width: d, height: d)
+            // A ring in the bar colour separates the dot from the glyph.
+            (dark ? NSColor.black : NSColor.white).withAlphaComponent(0.55).setFill()
+            NSBezierPath(ovalIn: dot.insetBy(dx: -1, dy: -1)).fill()
+            NSColor(srgbRed: 0.98, green: 0.62, blue: 0.10, alpha: 1).setFill()
+            NSBezierPath(ovalIn: dot).fill()
+            return true
+        }
+        out.isTemplate = false
+        return out
     }
 
     // The status item button's appearance follows the menu bar, so it is the
@@ -609,12 +636,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.syncKeepAwake(power: power)
                 }
                 self.syncDisplayOverride()
+                self.refreshSleepBlockers()
                 self.updateIcon()
                 self.probeInFlight = false
                 if self.probeNeedsRerun {
                     self.probeNeedsRerun = false
                     self.refreshSystemStateAsync(reapplyPolicy: true)
                 }
+            }
+        }
+    }
+
+    /// Re-reads which other processes hold display / idle-sleep assertions.
+    /// In-process IOKit read (no subprocess), so it is safe on the main
+    /// thread; only publishes when the list actually changed.
+    func refreshSleepBlockers() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let found = SleepBlockers.current()
+        if found != appState.sleepBlockers {
+            appState.sleepBlockers = found
+            if !found.isEmpty {
+                Policy.debugLog("sleep blockers: "
+                    + found.map { "\($0.process)[\($0.kind == .display ? "display" : "system")] \($0.reason)" }
+                        .joined(separator: "; "))
             }
         }
     }

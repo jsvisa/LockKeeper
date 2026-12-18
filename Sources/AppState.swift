@@ -32,6 +32,10 @@ final class AppState: ObservableObject {
     @Published var displaySleepBattery: Int?
     @Published var displayOverrideState: DisplayOverrideState = .inactive
 
+    // Other processes holding display / idle-sleep assertions (refreshed by
+    // the 30 s tick, wake events and popover opens).
+    @Published var sleepBlockers: [SleepBlocker] = []
+
     // Bumped once per second while a popover/settings window is visible, so
     // countdown texts re-render and expire right on time.
     @Published var refreshTick = 0
@@ -71,6 +75,12 @@ final class AppState: ObservableObject {
                                     onAC: onAC,
                                     displaySleepAC: displaySleepAC,
                                     displaySleepBattery: displaySleepBattery)
+    }
+
+    /// Foreign assertions that keep the display lit — the ones that can stop
+    /// the screen from turning off or locking.
+    var displayBlockers: [SleepBlocker] {
+        sleepBlockers.filter { $0.kind == .display }
     }
 
     // MARK: derived strings (toolTip, status lines)
@@ -152,7 +162,32 @@ final class AppState: ObservableObject {
         if let override = displayOverrideStatusLine(now: now) {
             lines.append(override)
         }
+        if let blockers = sleepBlockersStatusLine(now: now) {
+            lines.append(blockers)
+        }
         return lines.joined(separator: "\n")
+    }
+
+    /// Names the other apps keeping the display (or the Mac) awake, so a
+    /// screen that never turns off or locks has a visible suspect.
+    private func sleepBlockersStatusLine(now: Date) -> String? {
+        guard !sleepBlockers.isEmpty else { return nil }
+        func names(_ list: [SleepBlocker]) -> String {
+            list.prefix(3)
+                .map { "\($0.process) (\(SleepBlockers.heldLabel(since: $0.since, now: now)))" }
+                .joined(separator: ", ")
+                + (list.count > 3 ? " +\(list.count - 3)" : "")
+        }
+        let display = displayBlockers
+        let system = sleepBlockers.filter { $0.kind == .system }
+        var parts: [String] = []
+        if !display.isEmpty {
+            parts.append(L10n.t("保持亮屏：\(names(display))", "Keeping display on: \(names(display))"))
+        }
+        if !system.isEmpty {
+            parts.append(L10n.t("阻止休眠：\(names(system))", "Preventing sleep: \(names(system))"))
+        }
+        return parts.joined(separator: "\n")
     }
 
     /// Names the display-sleep override while macOS `displaysleep` is

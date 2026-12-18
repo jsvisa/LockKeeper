@@ -35,6 +35,10 @@ enum PreviewRenderer {
                       to: "\(outputDir)/popover-override-zh-light.png")
         renderPopover(lang: false, dark: true, variant: .overrideActive,
                       to: "\(outputDir)/popover-override-en-dark.png")
+        renderPopover(lang: true, dark: false, variant: .blockers,
+                      to: "\(outputDir)/popover-blockers-zh-light.png")
+        renderPopover(lang: false, dark: true, variant: .blockers,
+                      to: "\(outputDir)/popover-blockers-en-dark.png")
         renderPopover(lang: true, dark: false, variant: .scheduleOff,
                       to: "\(outputDir)/popover-schedule-off-zh-light.png")
         renderPopover(lang: false, dark: false, variant: .scheduleOff,
@@ -114,6 +118,7 @@ enum PreviewRenderer {
         case overrideActive // 2-min override + paused badge + display-sleep override note
         case scheduleOff   // schedule disabled (Enable toggle off)
         case overrideOff   // live never-lock override, Manual revert
+        case blockers      // other apps keeping the display / system awake
     }
 
     private static func renderPopover(lang: Bool, dark: Bool,
@@ -141,6 +146,21 @@ enum PreviewRenderer {
             app = AppState(config: config)
             app.batteryPercent = nil
             app.caffeinateRunning = true
+        case .blockers:
+            config = baseConfig()
+            app = AppState(config: config)
+            app.batteryPercent = nil
+            app.caffeinateRunning = true
+            let now = previewNow()
+            app.sleepBlockers = [
+                SleepBlocker(pid: 52548, process: "Orca", kind: .display, reason: "Capturing",
+                             since: now.addingTimeInterval(-7.5 * 3600), count: 2),
+                SleepBlocker(pid: 4321, process: "zoom.us", kind: .display,
+                             reason: "Zoom meeting", since: now.addingTimeInterval(-42 * 60), count: 1),
+                SleepBlocker(pid: 9000, process: "Terminal", kind: .system,
+                             reason: "caffeinate command-line tool",
+                             since: now.addingTimeInterval(-29 * 3600), count: 1),
+            ]
         case .overrideOff:
             config = baseConfig()
             config.overrideIdleMinutes = 0
@@ -281,16 +301,18 @@ enum PreviewRenderer {
         let barHeight: CGFloat = 24
         let scale: CGFloat = 2
         let segmentWidth: CGFloat = 118
-        let count: CGFloat = 5
+        let count: CGFloat = 6
         let width = segmentWidth * count
 
         let suffix = dark ? "" : "-light"
-        let segments: [(glyph: String, label: String, amber: Bool)] = [
-            (glyph: "menubar-icon-locked-off" + suffix, label: "20m", amber: false),
-            (glyph: "menubar-icon-locked-active" + suffix, label: "20m", amber: false),
-            (glyph: "menubar-icon-locked-active" + suffix, label: "2m", amber: true),
-            (glyph: "menubar-icon-unlocked-active" + suffix, label: "∞", amber: false),
-            (glyph: "menubar-icon-locked-paused" + suffix, label: "20m", amber: false),
+        let segments: [(glyph: String, label: String, amber: Bool, badge: Bool)] = [
+            (glyph: "menubar-icon-locked-off" + suffix, label: "20m", amber: false, badge: false),
+            (glyph: "menubar-icon-locked-active" + suffix, label: "20m", amber: false, badge: false),
+            (glyph: "menubar-icon-locked-active" + suffix, label: "2m", amber: true, badge: false),
+            (glyph: "menubar-icon-unlocked-active" + suffix, label: "∞", amber: false, badge: false),
+            (glyph: "menubar-icon-locked-paused" + suffix, label: "20m", amber: false, badge: false),
+            // Another app keeps the display lit (amber dot on the glyph).
+            (glyph: "menubar-icon-locked-active" + suffix, label: "20m", amber: false, badge: true),
         ]
 
         guard let rep = NSBitmapImageRep(
@@ -333,7 +355,7 @@ enum PreviewRenderer {
                     img.size = NSSize(width: 18, height: 18)
                     let iconRect = CGRect(x: originX + 14, y: (barHeight - 18) / 2,
                                           width: 18, height: 18)
-                    img.draw(in: iconRect)
+                    (segment.badge ? AppDelegate.badged(img, dark: dark) : img).draw(in: iconRect)
                 }
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),

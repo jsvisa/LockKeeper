@@ -57,6 +57,12 @@ struct PopoverView: View {
             keepAwakeSection(now: now)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+            if !app.sleepBlockers.isEmpty {
+                Divider()
+                blockersSection(now: now)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            }
             Divider()
             footer
                 .padding(.horizontal, 12)
@@ -345,6 +351,76 @@ struct PopoverView: View {
         .padding(8)
         .background(amber.opacity(colorScheme == .dark ? 0.16 : 0.10),
                     in: RoundedRectangle(cornerRadius: 7))
+    }
+
+    // MARK: other apps keeping the Mac awake
+
+    /// Names the other processes holding display / idle-sleep assertions.
+    /// Display holders are amber (they keep the screen lit and can stop the
+    /// lock); system-sleep holders are informational. Capped so a pile of
+    /// holders never grows the popover unbounded.
+    private func blockersSection(now: Date) -> some View {
+        let display = app.displayBlockers
+        let system = app.sleepBlockers.filter { $0.kind == .system }
+        return VStack(alignment: .leading, spacing: 8) {
+            if !display.isEmpty {
+                blockerGroup(
+                    title: L10n.t("其他应用正让屏幕保持亮着", "Other apps keeping the display on"),
+                    hint: L10n.t("它们不退出，屏幕就不会熄灭或锁定", "While they run, the screen won't turn off or lock"),
+                    icon: "exclamationmark.triangle.fill", tint: amber,
+                    blockers: display, now: now)
+            }
+            if !system.isEmpty {
+                blockerGroup(
+                    title: L10n.t("其他应用正阻止系统休眠", "Other apps preventing sleep"),
+                    hint: nil,
+                    icon: "moon.zzz", tint: .secondary,
+                    blockers: system, now: now)
+            }
+        }
+    }
+
+    private func blockerGroup(title: String, hint: String?, icon: String, tint: Color,
+                              blockers: [SleepBlocker], now: Date) -> some View {
+        let shown = blockers.prefix(4)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 10))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+            }
+            if let hint {
+                Text(hint)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, b in
+                HStack(spacing: 6) {
+                    Text(b.process)
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("· " + b.reason + (b.count > 1 ? " ×\(b.count)" : ""))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(SleepBlockers.heldLabel(since: b.since, now: now))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .help("\(b.process) (pid \(b.pid)) — \(b.reason)")
+                .accessibilityElement(children: .combine)
+            }
+            if blockers.count > shown.count {
+                Text(L10n.t("另有 \(blockers.count - shown.count) 个", "+\(blockers.count - shown.count) more"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     // MARK: keep awake

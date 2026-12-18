@@ -110,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.syncKeepAwake()
                 self.applyPolicy()
                 self.syncDisplayOverride()
+                self.refreshSleepBlockers()
                 self.updateIcon()
             }
             .store(in: &cancellables)
@@ -562,22 +563,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         button.toolTip = toolTip
     }
 
-    /// Copy of a menu bar glyph with a small amber dot at its top-right.
+    /// Copy of a menu bar glyph with a red "!" dot at its top-right. Red, not
+    /// amber: amber already means "temporary override" in this icon, and this
+    /// signal means the lock may not engage at all. The glyph body keeps its
+    /// own colour — it encodes the keep-awake state.
     static func badged(_ image: NSImage, dark: Bool) -> NSImage {
         let size = image.size
         let out = NSImage(size: size, flipped: false) { rect in
             image.draw(in: rect)
-            let d: CGFloat = 7
+            let d: CGFloat = 9
             let dot = NSRect(x: rect.maxX - d, y: rect.maxY - d, width: d, height: d)
             // A ring in the bar colour separates the dot from the glyph.
-            (dark ? NSColor.black : NSColor.white).withAlphaComponent(0.55).setFill()
+            (dark ? NSColor(srgbRed: 0.14, green: 0.15, blue: 0.2, alpha: 1)
+                  : NSColor(srgbRed: 0.91, green: 0.92, blue: 0.94, alpha: 1)).setFill()
             NSBezierPath(ovalIn: dot.insetBy(dx: -1, dy: -1)).fill()
-            NSColor(srgbRed: 0.98, green: 0.62, blue: 0.10, alpha: 1).setFill()
+            NSColor(srgbRed: 0.96, green: 0.23, blue: 0.20, alpha: 1).setFill()
             NSBezierPath(ovalIn: dot).fill()
+            let bang = NSAttributedString(string: "!", attributes: [
+                .font: NSFont.systemFont(ofSize: d * 0.8, weight: .heavy),
+                .foregroundColor: NSColor.white,
+            ])
+            let sz = bang.size()
+            bang.draw(at: NSPoint(x: dot.midX - sz.width / 2, y: dot.midY - sz.height / 2))
             return true
         }
         out.isTemplate = false
         return out
+    }
+
+    /// Popover "Quit" on a blocker row. Always confirmed: it can end
+    /// someone's unsaved work or a running tool, and the user may not have
+    /// started it. Graceful quit only — never a force-kill.
+    func quitBlocker(_ blocker: SleepBlocker) {
+        closePopover()
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        // The process that gets the quit request is the assertion holder,
+        // which for a helper like `caffeinate` is not the app it works for.
+        let target = blocker.holderName
+        let onBehalf = target == blocker.process ? ""
+            : L10n.t("（为 \(blocker.process) 启动）", " (started for \(blocker.process))")
+        alert.messageText = L10n.t("退出 \(target)\(onBehalf)？", "Quit \(target)\(onBehalf)?")
+        alert.informativeText = L10n.t(
+            "它正通过「\(blocker.reason)」让\(blocker.kind == .display ? "屏幕保持亮着" : "Mac 无法休眠")。退出后该占用会解除，但它正在做的事会中断；应用可能会先询问是否保存。",
+            "It is holding “\(blocker.reason)”, which keeps \(blocker.kind == .display ? "the screen on" : "the Mac from sleeping"). Quitting releases it, but interrupts whatever it is doing; the app may ask to save first.")
+        alert.addButton(withTitle: L10n.t("退出", "Quit"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let sent = SleepBlockers.requestQuit(blocker)
+        Policy.debugLog("quit blocker \(blocker.process) holder pid \(blocker.holderPID): "
+                        + (sent ? "requested" : "not permitted"))
+        // Give the process a moment to exit, then re-read what is left.
+        for delay in [1.0, 4.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.refreshSleepBlockers()
+                self?.updateIcon()
+            }
+        }
     }
 
     // The status item button's appearance follows the menu bar, so it is the
@@ -652,7 +695,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// thread; only publishes when the list actually changed.
     func refreshSleepBlockers() {
         dispatchPrecondition(condition: .onQueue(.main))
-        let found = SleepBlockers.current()
+        let found = config.showSleepBlockers ? SleepBlockers.current() : []
         if found != appState.sleepBlockers {
             appState.sleepBlockers = found
             if !found.isEmpty {

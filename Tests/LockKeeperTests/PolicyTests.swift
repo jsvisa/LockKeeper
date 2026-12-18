@@ -952,6 +952,15 @@ final class PolicyTests: XCTestCase {
 
     // MARK: config defaults & persistence (in-memory store)
 
+    func testShowSleepBlockersPersistsAcrossConfigInstances() {
+        let store = InMemoryDefaults()
+        let first = Config(defaults: store)
+        first.showSleepBlockers = false
+        XCTAssertFalse(Config(defaults: store).showSleepBlockers)
+        first.showSleepBlockers = true
+        XCTAssertTrue(Config(defaults: store).showSleepBlockers)
+    }
+
     func testConfigDefaults() {
         let c = makeConfig()
         XCTAssertTrue(c.enabled)
@@ -959,6 +968,7 @@ final class PolicyTests: XCTestCase {
         XCTAssertTrue(c.stopOnLowBattery)
         XCTAssertFalse(c.pauseWhenScreensOffOffline)
         XCTAssertTrue(c.showTimerInMenuBar)
+        XCTAssertTrue(c.showSleepBlockers, "the other-apps hint is on by default")
         XCTAssertEqual(c.overrideDurationPreset, .twoHours)
         XCTAssertEqual(c.keepAwakeDuration, .indefinite)
         XCTAssertNil(c.overrideIdleMinutes)
@@ -1029,6 +1039,7 @@ final class PolicyTests: XCTestCase {
         c.batteryIdleMinutes = 3
         c.nightIdleMinutes = 15
         c.showTimerInMenuBar = false
+        c.showSleepBlockers = false
         c.overrideIdleMinutes = 5
         c.overrideExpiresAt = Date(timeIntervalSince1970: 1_000)
         c.overrideDurationPreset = .fourHours

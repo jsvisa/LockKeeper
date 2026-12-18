@@ -488,6 +488,13 @@ struct SettingsView: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
 
+        Toggle(L10n.t("提示占用屏幕/休眠的其他应用", "Flag other apps keeping the Mac awake"),
+               isOn: $config.showSleepBlockers)
+        Text(L10n.t("其他应用持有亮屏或防休眠 assertion 超过 5 分钟时，在图标上加红点并在弹窗中列出；亮屏 assertion 会让屏幕不熄灭、自动锁屏也可能不触发。",
+                    "When another app holds a display or sleep assertion for 5+ minutes, marks the icon with a red dot and lists it in the popover. A display assertion keeps the screen on and can stop the auto-lock from firing."))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+
         Text(L10n.t("提示：Option+点击或右键菜单栏图标可一键切换保持唤醒。",
                     "Tip: Option-click or right-click the menu bar icon to toggle Keep Awake."))
             .font(.footnote)

@@ -355,54 +355,67 @@ struct PopoverView: View {
 
     // MARK: other apps keeping the Mac awake
 
-    /// Names the other processes holding display / idle-sleep assertions.
-    /// Display holders are amber (they keep the screen lit and can stop the
-    /// lock); system-sleep holders are informational. Capped so a pile of
-    /// holders never grows the popover unbounded.
+    // Red = breaks the lock/turn-off (display holders); amber = informational
+    // (system-sleep holders leave locking alone). Both are tinted strips so
+    // the section cannot be mistaken for body copy.
+    private var red: Color {
+        colorScheme == .dark
+            ? Color(red: 1.0, green: 0.42, blue: 0.38)
+            : Color(red: 0.80, green: 0.12, blue: 0.10)
+    }
+
+    /// Names the other processes holding display / idle-sleep assertions,
+    /// says what that does to the lock, and offers to quit each one. Capped
+    /// so a pile of holders never grows the popover unbounded.
     private func blockersSection(now: Date) -> some View {
         let display = app.displayBlockers
         let system = app.sleepBlockers.filter { $0.kind == .system }
         return VStack(alignment: .leading, spacing: 8) {
             if !display.isEmpty {
-                blockerGroup(
-                    title: L10n.t("其他应用正让屏幕保持亮着", "Other apps keeping the display on"),
-                    hint: L10n.t("它们不退出，屏幕就不会熄灭或锁定", "While they run, the screen won't turn off or lock"),
-                    icon: "exclamationmark.triangle.fill", tint: amber,
+                blockerStrip(
+                    title: L10n.t("其他应用正让屏幕保持亮着", "Other apps are keeping the display on"),
+                    consequence: L10n.t("屏幕不会熄灭，自动锁屏也可能不触发",
+                                        "The screen stays on and auto-lock may not fire"),
+                    icon: "exclamationmark.octagon.fill", tint: red,
                     blockers: display, now: now)
             }
             if !system.isEmpty {
-                blockerGroup(
-                    title: L10n.t("其他应用正阻止系统休眠", "Other apps preventing sleep"),
-                    hint: nil,
-                    icon: "moon.zzz", tint: .secondary,
+                blockerStrip(
+                    title: L10n.t("其他应用正阻止 Mac 休眠", "Other apps are preventing sleep"),
+                    consequence: L10n.t("Mac 不会休眠，锁屏不受影响",
+                                        "The Mac won't sleep; locking is unaffected"),
+                    icon: "moon.zzz.fill", tint: amber,
                     blockers: system, now: now)
             }
         }
     }
 
-    private func blockerGroup(title: String, hint: String?, icon: String, tint: Color,
+    private func blockerStrip(title: String, consequence: String, icon: String, tint: Color,
                               blockers: [SleepBlocker], now: Date) -> some View {
         let shown = blockers.prefix(4)
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 10))
+                    .font(.system(size: 11))
                     .foregroundStyle(tint)
-                Text(title)
-                    .font(.caption.weight(.semibold))
-            }
-            if let hint {
-                Text(hint)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(consequence)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             ForEach(Array(shown.enumerated()), id: \.offset) { _, b in
                 HStack(spacing: 6) {
                     Text(b.process)
-                        .font(.caption2.weight(.medium))
+                        .font(.caption2.weight(.semibold))
                         .lineLimit(1)
-                        .truncationMode(.tail)
-                    Text("· " + b.reason + (b.count > 1 ? " ×\(b.count)" : ""))
+                        .layoutPriority(1)
+                    Text(b.reason + (b.count > 1 ? " ×\(b.count)" : ""))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -411,9 +424,15 @@ struct PopoverView: View {
                     Text(SleepBlockers.heldLabel(since: b.since, now: now))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                    if b.canTerminate {
+                        Button(L10n.t("退出", "Quit")) { AppDelegate.shared?.quitBlocker(b) }
+                            .font(.caption2.weight(.medium))
+                            .controlSize(.mini)
+                            .help(L10n.t("请求 \(b.holderName) 退出以解除占用",
+                                         "Ask \(b.holderName) to quit and release the hold"))
+                    }
                 }
-                .help("\(b.process) (pid \(b.pid)) — \(b.reason)")
-                .accessibilityElement(children: .combine)
+                .help("\(b.holderName) (pid \(b.holderPID)) — \(b.reason)")
             }
             if blockers.count > shown.count {
                 Text(L10n.t("另有 \(blockers.count - shown.count) 个", "+\(blockers.count - shown.count) more"))
@@ -421,6 +440,10 @@ struct PopoverView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(colorScheme == .dark ? 0.16 : 0.10),
+                    in: RoundedRectangle(cornerRadius: 7))
     }
 
     // MARK: keep awake

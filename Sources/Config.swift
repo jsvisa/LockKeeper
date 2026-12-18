@@ -152,6 +152,12 @@ final class Config: ObservableObject {
         didSet { ud.set(showTimerInMenuBar, forKey: "showTimerInMenuBar") }
     }
 
+    // Name other apps that keep the display or system awake (menu bar dot,
+    // tooltip line, popover list).
+    @Published var showSleepBlockers: Bool {
+        didSet { ud.set(showSleepBlockers, forKey: "showSleepBlockers") }
+    }
+
     // Temporary lock override. nil = following the schedule; 0 = temporarily
     // never lock; > 0 = temporarily lock after N minutes.
     @Published var overrideIdleMinutes: Int? {
@@ -191,7 +197,7 @@ final class Config: ObservableObject {
         "enabled", "keepAwake", "pauseWhenScreensOffOffline", "stopOnLowBattery",
         "lowBatteryThreshold", "dayStartHour", "dayEndHour",
         "acIdleMinutes", "batteryIdleMinutes", "nightIdleMinutes",
-        "showTimerInMenuBar", "overrideIdleMinutes", "overrideExpiresAt",
+        "showTimerInMenuBar", "showSleepBlockers", "overrideIdleMinutes", "overrideExpiresAt",
         "overrideDurationPreset", "keepAwakeExpiresAt", "keepAwakeDuration",
     ]
 
@@ -213,6 +219,7 @@ final class Config: ObservableObject {
             "batteryIdleMinutes": Self.presetBatteryIdleMinutes,
             "nightIdleMinutes": Self.presetNightIdleMinutes,
             "showTimerInMenuBar": true,
+            "showSleepBlockers": true,
             "overrideDurationPreset": OverrideDuration.twoHours.rawValue,
             "keepAwakeDuration": KeepAwakeDuration.indefinite.rawValue,
         ])
@@ -228,6 +235,7 @@ final class Config: ObservableObject {
         batteryIdleMinutes = ud.integer(forKey: "batteryIdleMinutes")
         nightIdleMinutes = ud.integer(forKey: "nightIdleMinutes")
         showTimerInMenuBar = ud.bool(forKey: "showTimerInMenuBar")
+        showSleepBlockers = ud.bool(forKey: "showSleepBlockers")
         overrideIdleMinutes = ud.object(forKey: "overrideIdleMinutes") as? Int
         overrideExpiresAt = ud.object(forKey: "overrideExpiresAt") as? Date
         overrideDurationPreset = OverrideDuration(

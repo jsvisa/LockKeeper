@@ -20,9 +20,11 @@ final class SleepBlockersTests: XCTestCase {
     }
 
     private func reduce(_ table: [Int: [[String: Any]]],
-                        names: [Int32: String] = [:]) -> [SleepBlocker] {
+                        names: [Int32: String] = [:],
+                        terminable: Set<Int32> = []) -> [SleepBlocker] {
         SleepBlockers.reduce(table, ownPID: ownPID, now: now,
-                             nameForPID: { names[$0] })
+                             nameForPID: { names[$0] },
+                             isTerminable: { terminable.contains($0) })
     }
 
     // The overnight case from the field: two leaked "Capturing" holds.
@@ -62,6 +64,48 @@ final class SleepBlockersTests: XCTestCase {
         XCTAssertEqual(out.map(\.process), ["Terminal"])
         XCTAssertEqual(out[0].kind, .system)
         XCTAssertEqual(out[0].pid, 4321)
+        XCTAssertEqual(out[0].holderPID, 9000,
+                       "quitting must target the caffeinate helper, not Terminal")
+        XCTAssertEqual(out[0].holderName, "caffeinate")
+    }
+
+    func testCanTerminateFollowsTheHolderNotTheRequester() {
+        let table: [Int: [[String: Any]]] = [9000: [
+            assertion("PreventUserIdleSystemSleep", name: "caffeinate command-line tool",
+                      pid: 9000, process: "caffeinate", heldSeconds: 7200, onBehalfOf: 4321),
+        ]]
+        // Holder (caffeinate, 9000) is same-user; the requester (4321) is not.
+        XCTAssertTrue(reduce(table, names: [4321: "Terminal"], terminable: [9000])[0].canTerminate)
+        XCTAssertFalse(reduce(table, names: [4321: "Terminal"], terminable: [4321])[0].canTerminate)
+    }
+
+    func testRootOwnedHolderIsNotTerminable() {
+        let out = reduce([560: [
+            assertion("PreventUserIdleDisplaySleep", name: "audio", pid: 560,
+                      process: "coreaudiod", heldSeconds: 3600),
+        ]])
+        XCTAssertFalse(out[0].canTerminate, "default policy offers no quit")
+    }
+
+    func testNeverOffersToTerminateLaunchdOrSelf() {
+        XCTAssertFalse(SleepBlockers.isTerminableByUser(1, ownPID: ownPID))
+        XCTAssertFalse(SleepBlockers.isTerminableByUser(0, ownPID: ownPID))
+        let me = ProcessInfo.processInfo.processIdentifier
+        XCTAssertFalse(SleepBlockers.isTerminableByUser(me, ownPID: me))
+    }
+
+    func testSystemDaemonsOwnedByRootAreNotTerminableByUser() throws {
+        // launchd-spawned root daemon: powerd runs as root on every Mac.
+        var pid: Int32 = 0
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        task.arguments = ["-x", "powerd"]
+        let pipe = Pipe(); task.standardOutput = pipe
+        try? task.run(); task.waitUntilExit()
+        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        pid = Int32(text.split(separator: "\n").first.map(String.init) ?? "") ?? 0
+        try XCTSkipIf(pid == 0, "powerd not visible")
+        XCTAssertFalse(SleepBlockers.isTerminableByUser(pid, ownPID: ownPID))
     }
 
     func testForeignCaffeinateWithoutKnownRequesterKeepsItsOwnName() {

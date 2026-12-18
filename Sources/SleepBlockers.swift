@@ -12,6 +12,7 @@
 // The reduction is a pure function over the raw table so tests feed it
 // fixtures; only `current()` touches IOKit.
 
+import AppKit
 import Darwin
 import Foundation
 import IOKit.pwr_mgt
@@ -25,7 +26,16 @@ enum SleepBlockerKind: Equatable {
 }
 
 struct SleepBlocker: Equatable {
+    /// The process the user recognises (for `caffeinate`: who it asserts for).
     let pid: Int32
+    /// The process that actually holds the assertion; ending it is what
+    /// releases the hold (for `caffeinate`: the helper, not its requester).
+    let holderPID: Int32
+    /// Name of `holderPID` ("caffeinate"), which can differ from `process`.
+    let holderName: String
+    /// True when LockKeeper may ask `holderPID` to quit without privileges
+    /// (same user, not LockKeeper itself).
+    let canTerminate: Bool
     /// Human name of the owner: the app/process, or for `caffeinate` the
     /// process it asserts on behalf of when that is known.
     let process: String
@@ -72,8 +82,9 @@ enum SleepBlockers {
                        ownPID: Int32,
                        now: Date,
                        minHeld: TimeInterval = minHeldSeconds,
-                       nameForPID: (Int32) -> String?) -> [SleepBlocker] {
-        struct Key: Hashable { let pid: Int32; let process: String; let display: Bool }
+                       nameForPID: (Int32) -> String?,
+                       isTerminable: (Int32) -> Bool = { _ in false }) -> [SleepBlocker] {
+        struct Key: Hashable { let pid: Int32; let holder: Int32; let holderName: String; let process: String; let display: Bool }
         var grouped: [Key: (reason: String, since: Date, count: Int)] = [:]
 
         for (pid, assertions) in byProcess {
@@ -86,7 +97,8 @@ enum SleepBlockers {
                 let onBehalf = (a["AssertionOnBehalfOfPID"] as? NSNumber).map { Int32($0.intValue) }
                 if ownerPID == ownPID || onBehalf == ownPID { continue }
 
-                var name = (a["Process Name"] as? String) ?? nameForPID(ownerPID) ?? "pid \(ownerPID)"
+                let holderName = (a["Process Name"] as? String) ?? nameForPID(ownerPID) ?? "pid \(ownerPID)"
+                var name = holderName
                 if let onBehalf, let behalfName = nameForPID(onBehalf) {
                     // `caffeinate` (and similar helpers) assert for someone
                     // else; that someone is who the user needs to find.
@@ -98,7 +110,8 @@ enum SleepBlockers {
                 guard now.timeIntervalSince(since) >= minHeld else { continue }
 
                 let reason = (a["AssertName"] as? String) ?? type
-                let key = Key(pid: onBehalf ?? ownerPID, process: name, display: isDisplay)
+                let key = Key(pid: onBehalf ?? ownerPID, holder: ownerPID, holderName: holderName,
+                              process: name, display: isDisplay)
                 if var existing = grouped[key] {
                     existing.count += 1
                     if since < existing.since {
@@ -113,7 +126,10 @@ enum SleepBlockers {
         }
 
         return grouped
-            .map { SleepBlocker(pid: $0.key.pid, process: $0.key.process,
+            .map { SleepBlocker(pid: $0.key.pid, holderPID: $0.key.holder,
+                                holderName: $0.key.holderName,
+                                canTerminate: isTerminable($0.key.holder),
+                                process: $0.key.process,
                                 kind: $0.key.display ? .display : .system,
                                 reason: $0.value.reason, since: $0.value.since,
                                 count: $0.value.count) }
@@ -131,8 +147,35 @@ enum SleepBlockers {
               let table = unmanaged?.takeRetainedValue() as? [Int: [[String: Any]]] else {
             return []
         }
-        return reduce(table, ownPID: ProcessInfo.processInfo.processIdentifier,
-                      now: now, nameForPID: processName)
+        let own = ProcessInfo.processInfo.processIdentifier
+        return reduce(table, ownPID: own, now: now, nameForPID: processName,
+                      isTerminable: { isTerminableByUser($0, ownPID: own) })
+    }
+
+    /// Same-user, non-system process other than LockKeeper: the only kind
+    /// that can be asked to quit without sudo. Root daemons (powerd,
+    /// coreaudiod, ...) and other users' processes are never offered.
+    static func isTerminableByUser(_ pid: Int32, ownPID: Int32) -> Bool {
+        guard pid > 1, pid != ownPID else { return false }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
+        return info.pbi_uid == getuid()
+    }
+
+    /// Asks the holder to quit: a graceful `terminate()` for a regular app
+    /// (it may prompt to save), SIGTERM for a command-line helper such as
+    /// `caffeinate`. Never force-kills. Returns false when nothing was sent.
+    @discardableResult
+    static func requestQuit(_ blocker: SleepBlocker) -> Bool {
+        guard blocker.canTerminate,
+              isTerminableByUser(blocker.holderPID, ownPID: ProcessInfo.processInfo.processIdentifier)
+        else { return false }
+        if let app = NSRunningApplication(processIdentifier: blocker.holderPID),
+           app.activationPolicy == .regular {
+            return app.terminate()
+        }
+        return kill(blocker.holderPID, SIGTERM) == 0
     }
 
     private static func processName(_ pid: Int32) -> String? {

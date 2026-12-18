@@ -42,6 +42,8 @@ enum PreviewRenderer {
                       to: "\(outputDir)/popover-blockers-zh-light.png")
         renderPopover(lang: false, dark: true, variant: .blockers,
                       to: "\(outputDir)/popover-blockers-en-dark.png")
+        renderPopover(lang: false, dark: false, variant: .blockersSystemOnly,
+                      to: "\(outputDir)/popover-blockers-system-en-light.png")
         renderPopover(lang: true, dark: false, variant: .scheduleOff,
                       to: "\(outputDir)/popover-schedule-off-zh-light.png")
         renderPopover(lang: false, dark: false, variant: .scheduleOff,
@@ -123,6 +125,7 @@ enum PreviewRenderer {
         case scheduleOff   // schedule disabled (Enable toggle off)
         case overrideOff   // live never-lock override, Manual revert
         case blockers      // other apps keeping the display / system awake
+        case blockersSystemOnly // only system-sleep holders (lock unaffected)
     }
 
     private static func renderPopover(lang: Bool, dark: Bool,
@@ -157,13 +160,27 @@ enum PreviewRenderer {
             app.caffeinateRunning = true
             let now = previewNow()
             app.sleepBlockers = [
-                SleepBlocker(pid: 52548, process: "Orca", kind: .display, reason: "Capturing",
+                SleepBlocker(pid: 52548, holderPID: 52548, holderName: "Orca", canTerminate: true,
+                             process: "Orca", kind: .display, reason: "Capturing",
                              since: now.addingTimeInterval(-7.5 * 3600), count: 2),
-                SleepBlocker(pid: 4321, process: "zoom.us", kind: .display,
+                SleepBlocker(pid: 4321, holderPID: 4321, holderName: "zoom.us", canTerminate: true,
+                             process: "zoom.us", kind: .display,
                              reason: "Zoom meeting", since: now.addingTimeInterval(-42 * 60), count: 1),
-                SleepBlocker(pid: 9000, process: "Terminal", kind: .system,
+                SleepBlocker(pid: 4000, holderPID: 9000, holderName: "caffeinate", canTerminate: true,
+                             process: "Terminal", kind: .system,
                              reason: "caffeinate command-line tool",
                              since: now.addingTimeInterval(-29 * 3600), count: 1),
+            ]
+        case .blockersSystemOnly:
+            config = baseConfig()
+            app = AppState(config: config)
+            app.batteryPercent = nil
+            app.caffeinateRunning = true
+            app.sleepBlockers = [
+                SleepBlocker(pid: 52548, holderPID: 9000, holderName: "caffeinate", canTerminate: true,
+                             process: "Orca", kind: .system,
+                             reason: "caffeinate command-line tool",
+                             since: previewNow().addingTimeInterval(-15 * 60), count: 1),
             ]
         case .overrideOff:
             config = baseConfig()

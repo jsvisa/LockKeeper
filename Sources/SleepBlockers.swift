@@ -48,6 +48,19 @@ struct SleepBlocker: Equatable {
     let count: Int
 }
 
+/// Which badge the menu bar icon carries for a set of blockers.
+enum BlockerBadge: Equatable {
+    /// A display holder: the screen stays lit and auto-lock may not fire.
+    case display
+    /// Only system-sleep holders: informational, locking is unaffected.
+    case system
+
+    static func forBlockers(_ blockers: [SleepBlocker]) -> BlockerBadge? {
+        if blockers.contains(where: { $0.kind == .display }) { return .display }
+        return blockers.isEmpty ? nil : .system
+    }
+}
+
 enum SleepBlockers {
     /// Assertions younger than this are ignored: playback starting, a short
     /// capture, a download. Anything that outlasts it can actually keep a

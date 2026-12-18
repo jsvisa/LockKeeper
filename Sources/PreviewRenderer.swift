@@ -322,18 +322,20 @@ enum PreviewRenderer {
         let barHeight: CGFloat = 24
         let scale: CGFloat = 2
         let segmentWidth: CGFloat = 118
-        let count: CGFloat = 6
+        let count: CGFloat = 7
         let width = segmentWidth * count
 
         let suffix = dark ? "" : "-light"
-        let segments: [(glyph: String, label: String, amber: Bool, badge: Bool)] = [
-            (glyph: "menubar-icon-locked-off" + suffix, label: "20m", amber: false, badge: false),
-            (glyph: "menubar-icon-locked-active" + suffix, label: "20m", amber: false, badge: false),
-            (glyph: "menubar-icon-locked-active" + suffix, label: "2m", amber: true, badge: false),
-            (glyph: "menubar-icon-unlocked-active" + suffix, label: "∞", amber: false, badge: false),
-            (glyph: "menubar-icon-locked-paused" + suffix, label: "20m", amber: false, badge: false),
+        let segments: [(glyph: String, label: String, amber: Bool, badge: BlockerBadge?)] = [
+            (glyph: "menubar-icon-locked-off" + suffix, label: "20m", amber: false, badge: nil),
+            (glyph: "menubar-icon-locked-active" + suffix, label: "20m", amber: false, badge: nil),
+            (glyph: "menubar-icon-locked-active" + suffix, label: "2m", amber: true, badge: nil),
+            (glyph: "menubar-icon-unlocked-active" + suffix, label: "∞", amber: false, badge: nil),
+            (glyph: "menubar-icon-locked-paused" + suffix, label: "20m", amber: false, badge: nil),
             // Another app keeps the display lit (amber dot on the glyph).
-            (glyph: "menubar-icon-locked-active" + suffix, label: "20m", amber: false, badge: true),
+            (glyph: "menubar-icon-locked-active" + suffix, label: "20m", amber: false, badge: .display),
+            // Only a system-sleep holder (e.g. a script's caffeinate): grey dot.
+            (glyph: "menubar-icon-locked-active" + suffix, label: "20m", amber: false, badge: .system),
         ]
 
         guard let rep = NSBitmapImageRep(
@@ -376,7 +378,7 @@ enum PreviewRenderer {
                     img.size = NSSize(width: 18, height: 18)
                     let iconRect = CGRect(x: originX + 14, y: (barHeight - 18) / 2,
                                           width: 18, height: 18)
-                    (segment.badge ? AppDelegate.badged(img, dark: dark) : img).draw(in: iconRect)
+                    (segment.badge.map { AppDelegate.badged(img, dark: dark, kind: $0) } ?? img).draw(in: iconRect)
                 }
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),

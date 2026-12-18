@@ -504,7 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // timer label hidden, glyph and colorKey alone cannot distinguish the
     // menu bar's dark vs light glyph palettes.
     private var lastIconSignature: (glyph: String, isDark: Bool, title: String, colorKey: String,
-                                     toolTip: String, badge: Bool)?
+                                     toolTip: String, badge: BlockerBadge?)?
 
     func updateIcon() {
         guard let button = statusItem?.button else { return }
@@ -532,7 +532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Amber dot while another app keeps the display lit: that is what
         // stops the screen from turning off or locking, and the one thing
         // LockKeeper's own timer cannot fix.
-        let badge = !appState.displayBlockers.isEmpty
+        let badge = BlockerBadge.forBlockers(appState.sleepBlockers)
         let signature = (glyph: name, isDark: isDark, title: title, colorKey: colorKey,
                          toolTip: toolTip, badge: badge)
         if let last = lastIconSignature, last == signature { return }
@@ -542,7 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ?? Self.glyphsDark[name]
             ?? Self.glyphsLight[name]
             ?? fallbackSymbol(autoLockActive: autoLockActive, state: state)
-        button.image = badge ? base.map { Self.badged($0, dark: isDark) } : base
+        button.image = badge.flatMap { b in base.map { Self.badged($0, dark: isDark, kind: b) } } ?? base
 
         button.imagePosition = config.showTimerInMenuBar ? .imageLeading : .imageOnly
         if config.showTimerInMenuBar {
@@ -563,28 +563,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         button.toolTip = toolTip
     }
 
-    /// Copy of a menu bar glyph with a red "!" dot at its top-right. Red, not
-    /// amber: amber already means "temporary override" in this icon, and this
-    /// signal means the lock may not engage at all. The glyph body keeps its
-    /// own colour — it encodes the keep-awake state.
-    static func badged(_ image: NSImage, dark: Bool) -> NSImage {
+    /// Copy of a menu bar glyph with a badge at its top-right. Display
+    /// holders get a red "!" dot: red, not amber, because amber already means
+    /// "temporary override" in this icon, and this signal means the lock may
+    /// not engage at all. System-sleep-only holders get a small grey dot —
+    /// present, but they leave locking alone. The glyph body keeps its own
+    /// colour; it encodes the keep-awake state.
+    static func badged(_ image: NSImage, dark: Bool, kind: BlockerBadge) -> NSImage {
         let size = image.size
         let out = NSImage(size: size, flipped: false) { rect in
             image.draw(in: rect)
-            let d: CGFloat = 9
+            let d: CGFloat = kind == .display ? 9 : 6
             let dot = NSRect(x: rect.maxX - d, y: rect.maxY - d, width: d, height: d)
             // A ring in the bar colour separates the dot from the glyph.
             (dark ? NSColor(srgbRed: 0.14, green: 0.15, blue: 0.2, alpha: 1)
                   : NSColor(srgbRed: 0.91, green: 0.92, blue: 0.94, alpha: 1)).setFill()
             NSBezierPath(ovalIn: dot.insetBy(dx: -1, dy: -1)).fill()
-            NSColor(srgbRed: 0.96, green: 0.23, blue: 0.20, alpha: 1).setFill()
-            NSBezierPath(ovalIn: dot).fill()
-            let bang = NSAttributedString(string: "!", attributes: [
-                .font: NSFont.systemFont(ofSize: d * 0.8, weight: .heavy),
-                .foregroundColor: NSColor.white,
-            ])
-            let sz = bang.size()
-            bang.draw(at: NSPoint(x: dot.midX - sz.width / 2, y: dot.midY - sz.height / 2))
+            switch kind {
+            case .display:
+                NSColor(srgbRed: 0.96, green: 0.23, blue: 0.20, alpha: 1).setFill()
+                NSBezierPath(ovalIn: dot).fill()
+                let bang = NSAttributedString(string: "!", attributes: [
+                    .font: NSFont.systemFont(ofSize: d * 0.8, weight: .heavy),
+                    .foregroundColor: NSColor.white,
+                ])
+                let sz = bang.size()
+                bang.draw(at: NSPoint(x: dot.midX - sz.width / 2, y: dot.midY - sz.height / 2))
+            case .system:
+                (dark ? NSColor.white.withAlphaComponent(0.6) : NSColor.black.withAlphaComponent(0.45)).setFill()
+                NSBezierPath(ovalIn: dot).fill()
+            }
             return true
         }
         out.isTemplate = false

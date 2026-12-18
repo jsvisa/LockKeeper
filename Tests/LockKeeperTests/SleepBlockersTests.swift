@@ -166,6 +166,18 @@ final class SleepBlockersTests: XCTestCase {
         XCTAssertEqual(out.map(\.kind), [.display, .system])
     }
 
+    func testBadgeIsRedForDisplayGreyForSystemOnlyAndNoneWhenEmpty() {
+        func blocker(_ kind: SleepBlockerKind) -> SleepBlocker {
+            SleepBlocker(pid: 1, holderPID: 1, holderName: "x", canTerminate: false,
+                         process: "x", kind: kind, reason: "r", since: now, count: 1)
+        }
+        XCTAssertNil(BlockerBadge.forBlockers([]))
+        XCTAssertEqual(BlockerBadge.forBlockers([blocker(.system)]), .system)
+        XCTAssertEqual(BlockerBadge.forBlockers([blocker(.display)]), .display)
+        XCTAssertEqual(BlockerBadge.forBlockers([blocker(.system), blocker(.display)]), .display,
+                       "any display holder outranks system-only ones")
+    }
+
     func testHeldLabel() {
         XCTAssertEqual(SleepBlockers.heldLabel(since: now.addingTimeInterval(-45 * 60), now: now), "45m")
         XCTAssertEqual(SleepBlockers.heldLabel(since: now.addingTimeInterval(-7 * 3600 - 600), now: now), "7h")

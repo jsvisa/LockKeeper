@@ -25,7 +25,7 @@ enum AppVersion {
     /// Only used when the executable runs without a bundle (`swift run`,
     /// tests, preview renders — no Info.plist to read). Keep in sync with
     /// Resources/Info.plist when bumping the release version.
-    static let fallback = "1.4.1"
+    static let fallback = "1.4.2"
 
     /// CFBundleShortVersionString from the running bundle (bundled app), or
     /// the fallback constant for unbundled runs.

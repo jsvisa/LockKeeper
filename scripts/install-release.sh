@@ -16,7 +16,7 @@
 set -euo pipefail
 
 APP_NAME=LockKeeper
-VERSION=1.4.1
+VERSION=1.4.2
 DEFAULT_URL="https://github.com/jsvisa/homebrew-tap/raw/main/dist/$APP_NAME-$VERSION.zip"
 URL=${1:-$DEFAULT_URL}
 

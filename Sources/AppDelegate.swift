@@ -528,6 +528,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             colorKey = (isDark ? "dark" : "light") + (overrideActive ? "+override" : "")
         }
         let toolTip = appState.toolTipText(now: now)
+        // Before the signature check: a stuck tooltip must go away even when
+        // nothing about the icon changed.
+        StatusToolTip.update(button, text: toolTip)
 
         // Amber dot while another app keeps the display lit: that is what
         // stops the screen from turning off or locking, and the one thing
@@ -560,7 +563,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else {
             button.attributedTitle = NSAttributedString(string: "")
         }
-        button.toolTip = toolTip
     }
 
     /// Copy of a menu bar glyph with a badge at its top-right. Display
